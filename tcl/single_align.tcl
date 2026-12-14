@@ -243,6 +243,118 @@ namespace eval RTALIGN {
  
  # this is a modified version of updateVMDsequences.  It is used to load a single chain, rather than all chain sequences.  This was changed, so that we don't need to load every chain in a ribosome. Rather, we will just load the chain of interest. 
  
+ # Fast equivalent of ::SeqData::VMD::determineFirstRegionRange (seqdata
+ # plugin).  The plugin makes one atom selection per residue to check whether
+ # the residue contains a P (nucleic) or CA (protein) atom; with ~3000
+ # residues in a ribosome-sized molecule that dominates the cost of adding a
+ # sequence.  Here the chain is selected once and the same test is answered
+ # from a table.  The selection rules mirror getSelectionStringForElements:
+ #   resid N                      -> any atom with that resid
+ #   resid N and insertion I      -> that resid and insertion code
+ #   ... and altloc A ""          -> altloc A or no altloc
+ proc fastFirstRegionRange {sequenceID molID} {
+  variable ::SeqData::VMD::elementToResidueMap
+  variable ::SeqData::VMD::sequenceIDToMolID
+  set type [::SeqData::getType $sequenceID]
+  if {$type == "protein"} {
+   set want "CA"
+  } elseif {$type == "nucleic" || $type == "rna" || $type == "dna"} {
+   set want "P"
+  } else {
+   set want ""
+  }
+  set chain [lindex $sequenceIDToMolID($sequenceID) 1]
+  set segname [lindex $sequenceIDToMolID($sequenceID) 2]
+  set segsel ""
+  if {$segname != ""} {
+   set segsel "segname \"$segname\" and"
+  }
+  # one selection: atoms named P/CA in this chain
+  array set hasR {}
+  array set hasRI {}
+  array set hasRIA {}
+  if {$want != ""} {
+   set sel [atomselect $molID "chain $chain and $segsel (name $want)"]
+   foreach a [$sel get {resid insertion altloc}] {
+    lassign $a r i al
+    set hasR($r) 1
+    set hasRI($r,$i) 1
+    set hasRIA($r,$i,$al) 1
+   }
+   $sel delete
+  }
+  set inRegion 0
+  set lastResidueInRegion {}
+  set regionRange {}
+  set n [::SeqData::getSeqLength $sequenceID]
+  for {set i 0} {$i < $n} {incr i} {
+   set residue [::SeqData::VMD::getResidueForElement $sequenceID $i]
+   if {$residue == ""} {
+    continue
+   }
+   if {[llength $residue] == 1} {
+    set found [info exists hasR([expr {int($residue)}])]
+   } else {
+    lassign $residue r ins al
+    set r [expr {int($r)}]
+    if {$ins != " " && $al != ""} {
+     set found [expr {[info exists hasRIA($r,$ins,$al)] || [info exists hasRIA($r,$ins,)]}]
+    } elseif {$ins != " "} {
+     set found [info exists hasRI($r,$ins)]
+    } elseif {$al != ""} {
+     set found 0
+     foreach k [array names hasRIA "$r,*"] {
+      set kal [lindex [split $k ,] end]
+      if {$kal == $al || $kal == ""} { set found 1; break }
+     }
+    } else {
+     set found [info exists hasRI($r, )]
+    }
+   }
+   if {$found} {
+    if {!$inRegion} {
+     set inRegion 1
+     lappend regionRange $elementToResidueMap($sequenceID,$i)
+    }
+    set lastResidueInRegion $elementToResidueMap($sequenceID,$i)
+   } elseif {$inRegion} {
+    lappend regionRange $lastResidueInRegion
+    break
+   }
+  }
+  if {[llength $regionRange] == 1} {
+   lappend regionRange $lastResidueInRegion
+  }
+  return $regionRange
+ }
+
+ # Use fastFirstRegionRange while RADtool adds its own sequences; VMD's
+ # original procedure is restored afterwards.  With the environment variable
+ # RADTOOL_CHECK_REGION set, both are computed and compared (testing only).
+ proc addVMDSequenceFast {args} {
+  set orig ::SeqData::VMD::determineFirstRegionRange
+  rename $orig ::SeqData::VMD::_rtOrigFirstRegionRange
+  if {[info exists ::env(RADTOOL_CHECK_REGION)]} {
+   proc $orig {sequenceID molID} {
+    set a [::SeqData::VMD::_rtOrigFirstRegionRange $sequenceID $molID]
+    set b [::RTALIGN::fastFirstRegionRange $sequenceID $molID]
+    if {$a ne $b} {
+     error "RADtool: fastFirstRegionRange mismatch for sequence $sequenceID: VMD {$a} fast {$b}"
+    }
+    incr ::RTALIGN::regionChecks
+    return $a
+   }
+  } else {
+   proc $orig {sequenceID molID} {
+    return [::RTALIGN::fastFirstRegionRange $sequenceID $molID]
+   }
+  }
+  set code [catch {uplevel 1 [list ::SeqData::VMD::addVMDSequence {*}$args]} res opts]
+  rename $orig {}
+  rename ::SeqData::VMD::_rtOrigFirstRegionRange $orig
+  return -options $opts $res
+ }
+
  proc addSequence { molID chainID } {
   # Go through each molecule in VMD.
   set addedSequenceIDs {}
@@ -266,6 +378,10 @@ namespace eval RTALIGN {
    set uniqueResidues {}
    set residues {}
    set sequence {}
+   # arrays give constant-time "seen before?" tests (lsearch on the growing
+   # lists made this loop quadratic in the number of atoms)
+   array unset seenResID
+   array unset seenResidue
    foreach atomProps $atomPropsList {
  
     # Get the residue id.
@@ -275,7 +391,8 @@ namespace eval RTALIGN {
     set residue [lindex $atomProps 3]
     set altloc [lindex $atomProps 4]
     # Make sure we process each unique resid only once.
-    if {[lsearch $uniqueResIDs "$resID$insertion"]==-1} {
+    if {![info exists seenResID($resID$insertion)]} {
+     set seenResID($resID$insertion) 1
      lappend uniqueResIDs "$resID$insertion"
  
      # See if this is just a normal residue.
@@ -302,7 +419,8 @@ namespace eval RTALIGN {
     }          
  
     # Store the residue to check for VMD preload problem.
-    if {[lsearch $uniqueResidues $residue] == -1} {
+    if {![info exists seenResidue($residue)]} {
+     set seenResidue($residue) 1
      lappend uniqueResidues $residue
     }                        
    }
@@ -317,7 +435,7 @@ namespace eval RTALIGN {
     set nameSuffix ""
  
     # Add the sequence to the sequence store.
-    set sequenceID [::SeqData::VMD::addVMDSequence $molID \"$chain\" \
+    set sequenceID [addVMDSequenceFast $molID \"$chain\" \
                 $segname $sequence \
                 "[::SeqData::VMD::getMoleculeName $molID]$nameSuffix" \
                 [lindex $residues 0] $residues]
