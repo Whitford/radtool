@@ -200,11 +200,11 @@ namespace eval RTBUNDLE {
    set args [join $args]
   }
   set asubunit 0
-  set supopts [ list "bundle" "download" "e" "o" "oe" "ot" "align_out" "cores_out" "overwrite" "dump" "stamp" "animate" "notall" "noprune" "findhead" "pruneby" "ssuonly" "lsuonly" "precision" "findhead2"]
+  set supopts [ list "bundle" "download" "e" "o" "oe" "ot" "align_out" "cores_out" "overwrite" "dump" "stamp" "animate" "notall" "noprune" "findhead" "pruneby" "ssuonly" "lsuonly" "precision" "findhead2" "csv"]
   foreach {opt} $supopts {
    set options(-$opt) 0
   }
-  set singlargs [ list "e" "o" "oe" "ot" "align_out" "cores_out" "pruneby" "precision" "animate"]
+  set singlargs [ list "e" "o" "oe" "ot" "align_out" "cores_out" "pruneby" "precision" "animate" "csv"]
   foreach {opt} $singlargs {
    set singa(-$opt) 0
   }
@@ -224,7 +224,7 @@ namespace eval RTBUNDLE {
     error "Flag not supported with -bundle: \"$name\""
    }
    if { $saveval ne "0"} {
-    if { $saveval eq "-pruneby" || $saveval eq "-precision" || $saveval eq "-animate" } {
+    if { $saveval eq "-pruneby" || $saveval eq "-precision" || $saveval eq "-animate" || $saveval eq "-csv" } {
      set RADtoolflags "$RADtoolflags $saveval $nameo"
      unset singa($saveval)
     } else {
@@ -433,6 +433,7 @@ namespace eval RTBUNDLE {
   }
  
   foreach {LSU SSU} $pairs {
+   ::RADTOOL::progress_context "Ribosome [expr {$i + 1}] of [expr {[llength $pairs] / 2}]"
    puts "\nBundle module will now call $exec to analyze LSU-SSU pair # $i"
    puts -nonewline "    Output files: "
    set IO {}
@@ -487,6 +488,7 @@ namespace eval RTBUNDLE {
   }
   set i 0
   foreach {SSU} $candidates {
+   ::RADTOOL::progress_context "$subunit [expr {$i + 1}] of [llength $candidates]"
    puts "\nWill now call $exec to analyze candidate $subunit # $i"
    puts -nonewline "    Output files:"
    set IO {}

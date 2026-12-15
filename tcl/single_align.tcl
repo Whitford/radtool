@@ -121,7 +121,7 @@ namespace eval RTALIGN {
  # we could have probably directly use the stamp.tcl routines, but this works.
  proc single_stamp {name molID1 chain1 residues1 molID2 chain2 residues2} {
   package require stamp 1.2
-  ::STAMP::setTempFileOptions $name $name
+  ::STAMP::setTempFileOptions $name [file tail $name]
  
   if {[file exists $::STAMP::tempDir]} {
    if {[catch {

@@ -23,23 +23,59 @@
 namespace eval RTTESTS {
  ################# Testing routines #################
  
- proc RT-tests args {
+ proc RT-tests {{mode ""} {only {}}} {
   set thresh 0.001
   set trajthresh 0.02
-  if { $args eq "all" } {
+  set SCRIPTPATH $::RADTOOL::radenv(ROTATIONPATH)
+  set PDBDIR "$SCRIPTPATH/../share/testfiles"
+  set allnames [test_names $PDBDIR]
+  if { $mode eq "list" } {
+   print_test_list $PDBDIR
+   return
+  } elseif { $mode eq "select" } {
+   # run only the tests named in $only (names as given by "RADtool -test list")
+   set sel {}
+   foreach n $only {
+    if {[regexp {^(full|skip|segment)$} $n]} { set n "traj.$n" }
+    if {$n ni $allnames} {
+     puts stderr "\"$n\" is not the name of a test. Available tests:"
+     print_test_list $PDBDIR
+     return
+    }
+    lappend sel $n
+   }
+   set only $sel
+   puts stderr "Will run the selected test(s): $only"
+  } elseif { $mode eq "all" } {
    puts stderr "Will runs all tests, including trajectories (may be slow)."
-  } elseif {  $args eq "trajonly" } {
+  } elseif {  $mode eq "trajonly" } {
    puts stderr "Will runs all trajectory tests, only (may be slow)."
-  } elseif {  $args eq "" } {
+  } elseif {  $mode eq "" } {
    puts stderr "Will runs tests for single structures (not testing trajectories)."
   } else {
-   puts stderr "\"$args\" is not a supported option with RADtool -test. May run without an option, or with \"all\" or \"trajonly\". These options are only necessary if you plan to analyze trajectories."
+   puts stderr "\"$mode\" is not a supported option with RADtool -test. May run without an option, or with \"all\" or \"trajonly\". These options are only necessary if you plan to analyze trajectories."
    return 
   } 
-  set SCRIPTPATH $::RADTOOL::radenv(ROTATIONPATH)
+  # which tests will run
+  set torun {}
+  foreach n $allnames {
+   if { $mode eq "select" } {
+    if {$n in $only} { lappend torun $n }
+   } elseif { [string match traj.* $n] } {
+    if { $mode eq "all" || $mode eq "trajonly" } { lappend torun $n }
+   } elseif { $mode ne "trajonly" } {
+    lappend torun $n
+   }
+  }
+  set runsingle [expr {[llength [lsearch -all -inline -not -glob $torun traj.*]] > 0}]
+  set runtraj [expr {[llength [lsearch -all -inline -glob $torun traj.*]] > 0}]
+  set tstart [clock seconds]
   set origDir [pwd]
-  set tdir "$SCRIPTPATH/../testingdir"
-  set PDBDIR "$SCRIPTPATH/../share/testfiles"
+  set tdir [::RADTOOL::tmppath testingdir]
+  if {$tdir eq "testingdir"} {
+   # no system temporary folder: use the RADtool folder, as before
+   set tdir "$SCRIPTPATH/../testingdir"
+  }
   set ::RADTOOL::radenv(ROTTEST) 1
   set passed {} 
   set failed {}
@@ -50,7 +86,14 @@ namespace eval RTTESTS {
   } 
   cd $tdir
  
-  if { $args ne "trajonly" } {
+  # count the tests (for the progress messages) and estimate the run time
+  set ntotal 0
+  # duplicated names (e.g. stamp-head) are counted each time they appear
+  foreach n $allnames { if {$n in $torun} { incr ntotal } }
+  puts stderr "Running $ntotal test(s). [time_estimate $torun]\n"
+  ::RADTOOL::progress_context "Running $ntotal tests"
+
+  if { $runsingle } {
    set tests [open "$PDBDIR/testlist" r ]
    set data [read $tests]
    close $tests
@@ -69,6 +112,9 @@ namespace eval RTTESTS {
     }
  
     set name [lindex $thistest 0]
+    if { $name ni $torun } {
+     continue
+    }
  
     if { [llength $thistest] > 6 } {
      puts stderr "Error: testlist file has line with too many entries: $thistest"
@@ -81,6 +127,7 @@ namespace eval RTTESTS {
  
     if { $matchhead == 0 } {
      incr numtests
+     ::RADTOOL::progress_context "Test $numtests of $ntotal: $name"
      if { [llength $thistest] < 6 && $name ne "bundle" && $name ne "bundlecif" } {
       puts "warning: testlist file has line with too few entries: $thistest"
       puts "skipping test"
@@ -101,6 +148,7 @@ namespace eval RTTESTS {
       set sc [lindex $thistest 4]
       set vals [lindex $thistest 5]
      } 
+     set t0 [clock milliseconds]
      puts "Starting test: $name"
      if { $name eq "basic" } {
       set values [callRAD -precision 2 -l $PDBDIR/$l -s $PDBDIR/$s -lc $lc -sc $sc -o $tdir/ribrottesting.tmpfile -noprune -notall -overwrite]
@@ -139,10 +187,10 @@ namespace eval RTTESTS {
      lassign [compareline $vals $values $thresh] pass difflist
  
      if {$pass == 1} {
-      puts "Passed test: $name\n"
+      puts "Passed test: $name ([elapsed $t0])\n"
       lappend passed $name
      } else {
-      puts stderr "Failed test: $name\nexpected:\n$vals\nobtained:\n$values"
+      puts stderr "Failed test: $name ([elapsed $t0])\nexpected:\n$vals\nobtained:\n$values"
       if { $values ne {} } {
        puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quanties smaller than 50, or [expr $thresh*10] otherwise):\n $difflist\n\n"
       }
@@ -152,6 +200,7 @@ namespace eval RTTESTS {
  
     } elseif { $matchhead == 1 } {
      incr numtests
+     ::RADTOOL::progress_context "Test $numtests of $ntotal: $name"
      if { [llength $thistest] != 4 } {
       puts "warning: testlist file has wrong number of entries: $thistest"
       puts "skipping test"
@@ -160,6 +209,7 @@ namespace eval RTTESTS {
      set s [lindex $thistest 1]
      set sc [lindex $thistest 2]
      set vals [lindex $thistest 3]
+     set t0 [clock milliseconds]
      puts "Starting test: $name"
  
      if { $name eq "basic-head" } {
@@ -191,10 +241,10 @@ namespace eval RTTESTS {
      lassign [compareline $vals $values $thresh] pass difflist
  
      if {$pass == 1} {
-      puts "Passed test: $name\n"
+      puts "Passed test: $name ([elapsed $t0])\n"
       lappend passed $name
      } else {
-      puts stderr "Failed test: $name\nexpected:\n$vals\nobtained:\n$values"
+      puts stderr "Failed test: $name ([elapsed $t0])\nexpected:\n$vals\nobtained:\n$values"
       puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quanties smaller than 50, or [expr $thresh*10] otherwise):\n [join $difflist]\n\n"
       lappend failed $name
      }
@@ -203,7 +253,7 @@ namespace eval RTTESTS {
     mol delete all
    }
   }
-  if { $args eq "all" || $args eq "trajonly" } {
+  if { $runtraj } {
    set ::RADTOOL::radenv(ROTTESTTRAJ) 1
    # format of the file is to list the method on a line, followed by the PDB and traj files
    # next line, the flags and number of frames (N, values given, below)
@@ -217,10 +267,15 @@ namespace eval RTTESTS {
    set trajnum 0
    for {set i 0} {$i < $nlines-1} {incr i} {
     incr trajnum
-    incr numtests
     set type [lindex $testinfo $i]
-    puts "testing trajectory $type"
     set name "traj.$type"
+    set selected [expr {$name in $torun}]
+    if { $selected } {
+     incr numtests
+     ::RADTOOL::progress_context "Test $numtests of $ntotal: trajectory ($type)"
+     puts "testing trajectory $type"
+     set t0 [clock milliseconds]
+    }
     incr i
     if { $type eq "skip" } {
      set skip [lindex $testinfo $i]
@@ -239,6 +294,11 @@ namespace eval RTTESTS {
     set chains [ lindex $testinfo $i ]
     set sc [lindex [split $chains "\ "] 0]
     set lc [lindex [split $chains "\ "] 1]
+    if { ! $selected } {
+     # skip the line with the reference values
+     incr i
+     continue
+    }
     if { $type eq "full" } {
      set values [callRAD  -precision 2 -align_in $PDBDIR/$pdb.align  -traj $filelist -lc $lc -sc $sc -o $tdir/ribrottesting.tmpfile -overwrite -ot $tdir/ribrottesting.traj.out.tmpfile]
     } elseif { $type eq "skip" }  {
@@ -292,10 +352,10 @@ namespace eval RTTESTS {
     }
  
     if {$passthis == 1} {
-     puts "Passed test: $name  "
+     puts "Passed test: $name ([elapsed $t0])"
      lappend passed $name
     } else {
-     puts stderr "Failed test: $name
+     puts stderr "Failed test: $name ([elapsed $t0])
  expected:\n$targetvals
  calculated:\n$trajvals
  Note: Numerical/rounding differences that are platform-dependent may lead to
@@ -313,10 +373,14 @@ namespace eval RTTESTS {
    unset ::RADTOOL::radenv(ROTTESTTRAJ)
   }
  
+  set ttot [expr {[clock seconds] - $tstart}]
+  puts stderr "\nTotal time for the tests: [format_time $ttot]"
   if { [llength $passed] == $numtests } {
-   if { $args eq "all" } {
+   if { $mode eq "select" } {
+    puts stderr "\n\nRADTOOL-TEST PASSED ALL SELECTED TESTS ($numtests)!\n\n"
+   } elseif { $mode eq "all" } {
     puts stderr "\n\nRADTOOL-TEST PASSED ALL TESTS!\n\n"
-   } elseif { $args eq "trajonly" } {
+   } elseif { $mode eq "trajonly" } {
     puts stderr "\n\nRADTOOL-TEST PASSED ALL TRAJECTORY TESTS!\n\n"
    } else {
     puts stderr "\n\nRADTOOL-TEST PASSED ALL (non-trajectory-based) TESTS!\n\n"
@@ -336,6 +400,83 @@ namespace eval RTTESTS {
   cd $origDir
  }
  
+ # Names of all tests, in the order they run (single-structure tests from
+ # testlist, then trajectory tests from testlist.traj, named traj.<type>).
+ proc test_names {PDBDIR} {
+  set names {}
+  set f [open "$PDBDIR/testlist" r]
+  foreach l [split [read $f] \n] {
+   if {[string first "|" $l] >= 0} {
+    lappend names [string trim [lindex [split $l "|"] 0]]
+   }
+  }
+  close $f
+  set f [open "$PDBDIR/testlist.traj" r]
+  foreach l [split [read $f] \n] {
+   set l [string trim $l]
+   if {$l in {full skip segment}} { lappend names "traj.$l" }
+  }
+  close $f
+  return $names
+ }
+
+ proc print_test_list {PDBDIR} {
+  puts stderr "\nAvailable tests (run one or more with: RADtool -test <name> \[<name> ...\]):"
+  set seen {}
+  foreach n [test_names $PDBDIR] {
+   if {$n in $seen} { continue }
+   lappend seen $n
+   puts stderr [format "   %-24s %s" $n [test_description $n]]
+  }
+  puts stderr ""
+ }
+
+ proc test_description {n} {
+  switch -glob -- $n {
+   traj.full    { return "trajectory, all frames (approx. [format_time [test_seconds $n]])" }
+   traj.skip    { return "trajectory, every Nth frame (approx. [format_time [test_seconds $n]])" }
+   traj.segment { return "trajectory, read in segments (approx. [format_time [test_seconds $n]])" }
+   bundle*      { return "multi-file bundle (approx. [format_time [test_seconds $n]])" }
+   *-head       { return "isolated SSU (approx. [format_time [test_seconds $n]])" }
+   default      { return "LSU + SSU (approx. [format_time [test_seconds $n]])" }
+  }
+ }
+
+ # Approximate run time (s) of each test, measured on a typical Linux
+ # workstation (one core, VMD 1.9.4).  Only used for the time estimate.
+ variable testSeconds
+ array set testSeconds {
+  basic 2 basic-head 1 stamp-head 7 findhead-outin-head 4 alignin-head 1
+  alignin-prune-head 1 alignin-prune-all-head 2 stamp-outin-head 8
+  alignin 2 alignin-prune 2 alignin-prune-all 3 stamp 40 stamp-single 14
+  findhead 25 findhead-outin 25 findhead-outin-sub 25 bundle 11 bundlecif 32
+  traj.full 3 traj.skip 3 traj.segment 3
+ }
+ proc test_seconds {n} {
+  variable testSeconds
+  if {[info exists testSeconds($n)]} { return $testSeconds($n) }
+  return 10
+ }
+
+ proc time_estimate {torun} {
+  set tot 0
+  foreach n $torun { incr tot [test_seconds $n] }
+  return "This usually takes about [format_time $tot] (it may take longer on a slower computer)."
+ }
+
+ proc format_time {sec} {
+  if {$sec < 60} { return "$sec s" }
+  set m [expr {$sec / 60}]
+  set r [expr {$sec % 60}]
+  if {$m >= 2 && $r >= 30} { incr m }
+  if {$m >= 2} { return "$m min" }
+  return "$m min $r s"
+ }
+
+ proc elapsed {t0} {
+  return [format "%.1f s" [expr {([clock milliseconds] - $t0) / 1000.0}]]
+ }
+
  ##############END OF TESTING ROUTINES###############
  
  proc compareline {vals values thresh} {

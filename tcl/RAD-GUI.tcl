@@ -154,9 +154,9 @@ namespace eval RADGUI:: {
     }
 
 
-  label $w.all1.structure.a.b.head2 -text "Option 3) Analyze specific files and chains" -anchor w -font TkFontBold2 
+  label $w.all1.structure.a.b.head2 -text "Option 3) Analyze specific files (or loaded molecules) and chains" -anchor w -font TkFontBold2 
 
-  label $w.all1.structure.a.b.lsulabel -text {File containing LSU:}
+  label $w.all1.structure.a.b.lsulabel -text {LSU file or molecule:}
   entry $w.all1.structure.a.b.lsuentry -width 20 -textvariable RADGUI::LSUfile
 
   button $w.all1.structure.a.b.lsubut -text {Browse} \
@@ -164,11 +164,16 @@ namespace eval RADGUI:: {
       set tempfile [tk_getOpenFile -parent .]
       if {![string equal $tempfile ""]} { set RADGUI::LSUfile $tempfile }
     }
+  # choose a molecule that is already loaded in VMD (RADtool analyzes a copy)
+  menubutton $w.all1.structure.a.b.lsumol -text {Loaded molecule} -relief raised \
+    -menu $w.all1.structure.a.b.lsumol.m
+  menu $w.all1.structure.a.b.lsumol.m -tearoff no \
+    -postcommand [list ::RADGUI::fill_molmenu $w.all1.structure.a.b.lsumol.m LSUfile]
 
   label $w.all1.structure.a.b.lsuclabel -text {LSU chain ID:}
   entry $w.all1.structure.a.b.lsucentry -width 4 -textvariable RADGUI::LSUchain
 
-  label $w.all1.structure.a.b.ssulabel -text {File containing SSU:}
+  label $w.all1.structure.a.b.ssulabel -text {SSU file or molecule:}
   entry $w.all1.structure.a.b.ssuentry -width 20 -textvariable RADGUI::SSUfile
 
   button $w.all1.structure.a.b.ssubut -text {Browse} \
@@ -176,6 +181,11 @@ namespace eval RADGUI:: {
       set tempfile [tk_getOpenFile -parent .]
       if {![string equal $tempfile ""]} { set RADGUI::SSUfile $tempfile }
     }
+  # choose a molecule that is already loaded in VMD (RADtool analyzes a copy)
+  menubutton $w.all1.structure.a.b.ssumol -text {Loaded molecule} -relief raised \
+    -menu $w.all1.structure.a.b.ssumol.m
+  menu $w.all1.structure.a.b.ssumol.m -tearoff no \
+    -postcommand [list ::RADGUI::fill_molmenu $w.all1.structure.a.b.ssumol.m SSUfile]
 
   label $w.all1.structure.a.b.ssuclabel -text {SSU chain ID:}
   entry $w.all1.structure.a.b.ssucentry -width 4 -textvariable RADGUI::SSUchain
@@ -203,7 +213,10 @@ namespace eval RADGUI:: {
   label $w.all2.analysis.prunebyLabel -text {Prune threshold (Angstroms):} -anchor w
   entry $w.all2.analysis.pruneby -width 4 -textvariable RADGUI::pruneby  
  
-  label $w.all2.analysis.choice2 -justify left -text {Animation sequence:
+  label $w.all2.analysis.choice2 -justify left -text {Animation sequence
+(made during the analysis:
+choose before clicking
+ANALYZE STRUCTURE):
 Will show the reference/
 classical model (4V9D),
 and move it to the model(s)
@@ -290,11 +303,13 @@ For support, contact us and/or consult the RADtool webpage.}
   grid $w.all1.structure.a.b.lsulabel        -row 8 -column 1 -sticky w
   grid $w.all1.structure.a.b.lsuentry        -row 8 -column 2 -sticky w
   grid $w.all1.structure.a.b.lsubut          -row 8 -column 3 -sticky w
+  grid $w.all1.structure.a.b.lsumol          -row 8 -column 4 -sticky w
   grid $w.all1.structure.a.b.lsuclabel       -row 9 -column 1 -sticky w
   grid $w.all1.structure.a.b.lsucentry       -row 9 -column 2 -sticky w
   grid $w.all1.structure.a.b.ssulabel        -row 10 -column 1 -sticky w
   grid $w.all1.structure.a.b.ssuentry        -row 10 -column 2 -sticky w
   grid $w.all1.structure.a.b.ssubut          -row 10 -column 3 -sticky w
+  grid $w.all1.structure.a.b.ssumol          -row 10 -column 4 -sticky w
   grid $w.all1.structure.a.b.ssuclabel       -row 11 -column 1 -sticky w
   grid $w.all1.structure.a.b.ssucentry       -row 11 -column 2 -sticky w
  
@@ -374,6 +389,28 @@ IF YOU RUN \"RADtool -test\" IN THE TkConsole, AND ALL TESTS ARE PASSED, THEN MO
    }
   }
  
+ }
+
+ proc fill_molmenu {m var} {
+  # list the molecules currently loaded in VMD
+  $m delete 0 end
+  set mols [molinfo list]
+  if {[llength $mols] == 0} {
+   $m add command -label "(no molecules loaded)" -state disabled
+   return
+  }
+  foreach id $mols {
+   set label "VMD molecule $id: [molinfo $id get name]"
+   $m add command -label $label -command [list set ::RADGUI::$var $label]
+  }
+ }
+
+ proc structure_args {value fileflag molflag} {
+  # "VMD molecule N: name" (chosen from the Loaded molecule menu) -> molflag N
+  if {[regexp {^VMD molecule ([0-9]+):} $value -> id]} {
+   return [list $molflag $id]
+  }
+  return [list $fileflag $value]
  }
 
  proc moreinfo {} {
@@ -477,12 +514,11 @@ IF YOU RUN \"RADtool -test\" IN THE TkConsole, AND ALL TESTS ARE PASSED, THEN MO
    if { $LSUSSU eq "all" || $LSUSSU eq "-LSUonly" } {
     if { $LSUfile eq {} } {
      tk_messageBox -icon error -type ok -title Message -parent $w \
-     -message "Must specify LSU file name."
+     -message "Must specify the LSU file, or choose a loaded molecule."
      return 
     } else {
-     lappend args "-l"
-     lappend args $LSUfile
-     lappend radmess "    Will read LSU file $LSUfile.\n"
+     lappend args {*}[structure_args $LSUfile "-l" "-lmolid"]
+     lappend radmess "    Will read LSU from $LSUfile.\n"
     }
     if { $LSUchain eq {} } {
      tk_messageBox -icon error -type ok -title Message -parent $w \
@@ -498,12 +534,11 @@ IF YOU RUN \"RADtool -test\" IN THE TkConsole, AND ALL TESTS ARE PASSED, THEN MO
    if { $LSUSSU eq "all" || $LSUSSU eq "-SSUonly" } {
     if { $SSUfile eq {} } {
      tk_messageBox -icon error -type ok -title Message -parent $w \
-     -message "Must specify SSU file name."
+     -message "Must specify the SSU file, or choose a loaded molecule."
      return 
     } else {
-     lappend args "-s"
-     lappend args $SSUfile
-     lappend radmess "    Will read LSU file $SSUfile.\n"
+     lappend args {*}[structure_args $SSUfile "-s" "-smolid"]
+     lappend radmess "    Will read SSU from $SSUfile.\n"
     }
     if { $SSUchain eq {} } {
      tk_messageBox -icon error -type ok -title Message -parent $w \
@@ -575,12 +610,15 @@ IF YOU RUN \"RADtool -test\" IN THE TkConsole, AND ALL TESTS ARE PASSED, THEN MO
    }
    lappend radmess "    Will save files with prefix \"$savePrefix\"\n" 
    lappend radmess "    Will save files in directory \"$saveDir\"\n"
+   lappend radmess "    The angles and translations will also be added to \"$savePrefix.csv\" (a table for spreadsheets)\n"
    lappend args "-o" 
    lappend args "$savePrefix.out" 
    lappend args "-e" 
    lappend args "$savePrefix.stderr" 
    lappend args "-cores_out" 
    lappend args "$savePrefix.cores" 
+   lappend args "-csv" 
+   lappend args "$savePrefix.csv" 
    if { $doSTAMP eq 1 } {
     lappend args "-align_out" 
     lappend args "$savePrefix.alignments" 

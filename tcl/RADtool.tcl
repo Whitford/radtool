@@ -67,7 +67,131 @@ namespace eval RADTOOL {
 
  #################### MAIN PROC #####################
  
+ ############## PROGRESS REPORTING #####################
+ # While RADtool works, VMD does not redraw its windows, so long steps (STAMP
+ # alignments, the test suite) look as if VMD were frozen.  These procs print
+ # each step immediately and, when Tk is available, show a small window with
+ # the current step that is refreshed between steps.
+ variable progressDepth 0
+ variable progressStart 0
+ variable progressContext ""
+
+ proc have_tk {} {
+  if {[info commands winfo] eq ""} { return 0 }
+  if {[catch {winfo exists .}]} { return 0 }
+  return 1
+ }
+
+ proc progress_refresh {} {
+  if {[have_tk]} {
+   catch {update}
+  } else {
+   flush stdout
+  }
+ }
+
+ proc progress_begin {} {
+  variable progressDepth
+  variable progressStart
+  variable progressContext
+  incr progressDepth
+  if {$progressDepth > 1} { return }
+  set progressStart [clock seconds]
+  set progressContext ""
+  if {![have_tk]} { return }
+  set p .radtoolprogress
+  catch {destroy $p}
+  if {[catch {
+   toplevel $p
+   wm title $p "RADtool progress"
+   label $p.ctx -text "" -anchor w -justify left -font TkDefaultFontBold
+   label $p.msg -text "Starting RADtool ..." -anchor w -justify left -width 60
+   label $p.time -text "Elapsed time: 0:00" -anchor w
+   label $p.note -anchor w -justify left -wraplength 440 -text "VMD does not respond while RADtool is working; this window is updated after each step. Each STAMP alignment can take up to a minute. Messages are also written to the VMD console (Extensions > Tk Console)."
+   pack $p.ctx $p.msg $p.time $p.note -side top -fill x -padx 10 -pady 3
+   # place it in the middle of the screen
+   update idletasks
+   set x [expr {([winfo screenwidth $p] - [winfo reqwidth $p]) / 2}]
+   set y [expr {([winfo screenheight $p] - [winfo reqheight $p]) / 3}]
+   wm geometry $p +$x+$y
+   raise $p
+   # keep other Tk windows (e.g. the RADtool GUI) from being used meanwhile
+   catch {grab set $p}
+   progress_refresh
+  } err]} {
+   catch {destroy $p}
+  }
+ }
+
+ proc progress_end {} {
+  variable progressDepth
+  incr progressDepth -1
+  if {$progressDepth > 0} { return }
+  set progressDepth 0
+  if {[have_tk] && [winfo exists .radtoolprogress]} {
+   catch {grab release .radtoolprogress}
+   catch {destroy .radtoolprogress}
+  }
+ }
+
+ proc progress_context {msg} {
+  # e.g. "Test 3 of 23: findhead" or "Ribosome 2 of 4"
+  variable progressContext
+  set progressContext $msg
+  puts "\nRADtool progress: $msg"
+  if {[have_tk] && [winfo exists .radtoolprogress]} {
+   .radtoolprogress.ctx configure -text $msg
+  }
+  progress_refresh
+ }
+
+ proc progress {msg} {
+  # report the step that is about to start
+  variable progressStart
+  set el [expr {[clock seconds] - $progressStart}]
+  set elapsed [format "%d:%02d" [expr {$el / 60}] [expr {$el % 60}]]
+  puts "RADtool progress: $msg"
+  if {[have_tk] && [winfo exists .radtoolprogress]} {
+   .radtoolprogress.msg configure -text $msg
+   .radtoolprogress.time configure -text "Elapsed time: $elapsed"
+  }
+  progress_refresh
+ }
+ ############## END OF PROGRESS REPORTING #####################
+
+ # Suggest the orthographic view (once per VMD session) when RADtool runs
+ # with graphics and the display uses perspective projection.
+ variable orthoNoteShown 0
+ proc ortho_note {arglist} {
+  variable orthoNoteShown
+  if {$orthoNoteShown || ![have_tk]} { return }
+  if {[llength $arglist] == 0 || [lsearch -regexp $arglist {^-(help|h)$}] >= 0} { return }
+  if {[catch {display get projection} proj]} { return }
+  if {[string equal -nocase $proj "Orthographic"]} { return }
+  set orthoNoteShown 1
+  puts "\nNote: We have found that ribosomes are easier to see in the orthographic view.\n      To change the view, use Display > Orthographic in the VMD Main window,\n      or type this command in the VMD console:\n        display projection orthographic\n"
+ }
+
  proc RADtool args {
+  # Entry point: shows the progress window for the whole run, then calls
+  # RADtool_main with the same arguments.
+  variable progressDepth
+  if {$progressDepth == 0} {
+   variable csvWritten {}
+   ortho_note $args
+   start_tempdir
+  }
+  progress_begin
+  set code [catch {RADtool_main {*}$args} res opts]
+  progress_end
+  if {$progressDepth == 0} {
+   remove_copies
+   end_tempdir
+  }
+  return -options $opts $res
+ }
+
+ proc RADtool_main args {
   # This is the proc used to call RADtool from the command line 
   variable pi 
   variable radenv
@@ -96,7 +220,13 @@ namespace eval RADTOOL {
    if {[info exists options(TESTALLON)] } {
     ::RTTESTS::RT-tests all
    } elseif {[info exists options(TESTON)] } {
-    ::RTTESTS::RT-tests
+    if { $options(TESTON) eq "0" || $options(TESTON) eq "" } {
+     ::RTTESTS::RT-tests
+    } elseif { $options(TESTON) eq "list" } {
+     ::RTTESTS::RT-tests list
+    } else {
+     ::RTTESTS::RT-tests select $options(TESTON)
+    }
    } elseif {[info exists options(TESTTRAJON)] } {
     ::RTTESTS::RT-tests trajonly
    }
@@ -151,10 +281,12 @@ namespace eval RADTOOL {
   }
 
   # perform an initial sequence/structure alignment
+  progress "Aligning the model to the E. coli reference"
   initialalignment options
   
   # load reference configs and core atoms
   if {[catch {
+   progress "Loading the E. coli reference models"
    loadrefdata options
   } errorMessage] != 0} {
    puts $options(ERROR) "Error: $errorMessage\n\nExiting without completing.\n"
@@ -170,6 +302,7 @@ namespace eval RADTOOL {
   defineresidues
  
   # assign IDs and load structures if necessary
+  progress "Loading the input model"
   loadmodel options
  
   # this is also done in the sequence alignment steps. But, we'll repeat it here, just in case we are not aligning.
@@ -194,6 +327,7 @@ namespace eval RADTOOL {
 
   # prune the cores, if necessary
   if { [info exists options(PRUNE)]} {
+   progress "Pruning the core residues"
    pruneall options
   }
  
@@ -204,6 +338,7 @@ namespace eval RADTOOL {
   printcommoninfo options
  
   # set the representations for all of the rigid bodies
+  progress "Drawing the reference models"
   drawrefs options
 
   # create atom selections for the common residues
@@ -213,12 +348,14 @@ namespace eval RADTOOL {
    # not a trajectory, just analyze the loaded frame
    if { [info exists options(ONLYLSU)] } {
     # just run the initial step of the angle routines, since we are only aligning the LSU
+    progress "Calculating angles and translations"
     set RTD(LSURMSD) [do_all_angles options 0]
     set LSURMSD [format %.2f $RTD(LSURMSD)]
     puts $options(OUTPUT) "RMSD of LSU core between ref. and model: $RTD(LSURMSD)" 
    } else {
     # analyze SSU angles 
     set framen 0
+    progress "Calculating angles and translations"
     set out [do_all_angles options $framen]
   
     findbothtrios 
@@ -239,6 +376,7 @@ namespace eval RADTOOL {
 
   }
  
+  progress "Writing results and visualizations"
   cleanandclose options
  
  }
@@ -279,6 +417,189 @@ $RADREF
  
  }
  
+ ############## TEMPORARY FILES #####################
+ # Temporary files (STAMP and ClustalW working folders, temporary PDB files,
+ # the test-suite scratch folder) go into a private folder per run inside
+ # the system temporary folder, which is deleted when RADtool finishes.
+ # Portability notes:
+ #  * the system temp folder is TMPDIR (macOS, Linux) or TEMP/TMP (Windows);
+ #    paths are normalized, which turns Windows backslashes into forward
+ #    slashes (accepted by Tcl everywhere, and not mistaken for escapes when
+ #    the ClustalW plugin builds its command line with eval);
+ #  * ClustalW's command line can not contain spaces, so a folder whose path
+ #    has spaces is replaced by its short (8.3) form on Windows, or skipped;
+ #  * Tcl 8.5 (VMD 1.9.3) has no "file tempfile", so the folder name is made
+ #    unique with the process ID and a clock value;
+ #  * if no suitable folder is found, the files are written to the current
+ #    folder, exactly as in earlier versions of RADtool.
+ variable runTmpDir ""
+ variable runStartDir ""
+
+ proc pick_tempdir {} {
+  set cands {}
+  foreach v {TMPDIR TEMP TMP} {
+   if {[info exists ::env($v)] && $::env($v) ne ""} { lappend cands $::env($v) }
+  }
+  if {$::tcl_platform(platform) ne "windows"} { lappend cands /tmp }
+  catch {lappend cands [file normalize ~]}
+  foreach d $cands {
+   if {[catch {set d [file normalize $d]}]} { continue }
+   if {![file isdirectory $d] || ![file writable $d]} { continue }
+   if {$::tcl_platform(platform) eq "windows" && [regexp {[\s\u0080-\uffff]} $d]} {
+    # short (8.3) form avoids spaces and non-ASCII characters
+    catch {set d [file normalize [file attributes $d -shortname]]}
+   }
+   # spaces break ClustalW's command line; non-ASCII characters break the
+   # STAMP/ClustalW runs (tested on Linux)
+   if {[regexp {[\s\u0080-\uffff]} $d]} { continue }
+   clean_stale_tempdirs $d
+   set run [file join $d "radtool_[pid]_[clock clicks]"]
+   if {![catch {file mkdir $run}] && [file writable $run]} {
+    return $run
+   }
+  }
+  return ""
+ }
+
+ proc clean_stale_tempdirs {base} {
+  # folders left behind by runs that were killed, older than one day
+  set now [clock seconds]
+  foreach d [glob -nocomplain -types d [file join $base radtool_*]] {
+   if {![catch {file mtime $d} t] && $now - $t > 86400} {
+    catch {file delete -force $d}
+   }
+  }
+ }
+
+ proc tmppath {name} {
+  # path for a temporary file or folder called $name
+  variable runTmpDir
+  if {$runTmpDir eq ""} { return $name }
+  return [file join $runTmpDir $name]
+ }
+
+ proc start_tempdir {} {
+  variable runTmpDir
+  variable runStartDir
+  set runStartDir [pwd]
+  set runTmpDir [pick_tempdir]
+  if {$runTmpDir eq ""} {
+   puts "RADtool: no usable system temporary folder (TMPDIR/TEMP/TMP, without spaces or non-ASCII characters); temporary files will be written to [pwd]"
+  }
+ }
+
+ proc end_tempdir {} {
+  variable runTmpDir
+  variable runStartDir
+  if {$runTmpDir eq ""} { return }
+  # leave the folder before deleting it (a failed test run may still be in it)
+  if {[string first $runTmpDir [file normalize [pwd]]] == 0 && $runStartDir ne ""} {
+   catch {cd $runStartDir}
+  }
+  # on Windows a file that is still open can not be deleted: never fail the run
+  catch {file delete -force $runTmpDir}
+  set runTmpDir ""
+ }
+ ############## END OF TEMPORARY FILES #####################
+
+ ############## LOADED MOLECULES AS INPUT #####################
+ # RADtool renumbers and moves the structures it analyzes, so a molecule that
+ # is already loaded in VMD is not used directly: the rRNA chain is written
+ # to a temporary PDB file (same record format as VMD's PDB writer), which is
+ # then analyzed like a file given with -l/-s.  The copies are deleted when
+ # RADtool finishes.  A chain ID longer than one character (mmCIF) is
+ # renamed to L (LSU) or S (SSU) in the copy.
+ variable tmpCopies {}
+
+ proc tempdir {} {
+  foreach v {TMPDIR TEMP TMP} {
+   if {[info exists ::env($v)] && [file isdirectory $::env($v)] && [file writable $::env($v)]} {
+    return $::env($v)
+   }
+  }
+  if {[file isdirectory /tmp] && [file writable /tmp]} { return /tmp }
+  return [pwd]
+ }
+
+ proc copy_loaded_chain {molid chain tag} {
+  variable tmpCopies
+  if {![string is integer -strict $molid] || [lsearch -exact [molinfo list] $molid] < 0} {
+   error "Molecule ID \"$molid\" is not loaded in VMD. Loaded molecules: [molinfo list]"
+  }
+  set sel [atomselect $molid "chain \"$chain\""]
+  set n [$sel num]
+  if {$n == 0} {
+   set chains [lsort -unique [[atomselect $molid all] get chain]]
+   $sel delete
+   error "Molecule $molid ([molinfo $molid get name]) has no chain \"$chain\". Chains in this molecule: $chains"
+  }
+  if {[string length $chain] == 1} {
+   set newchain $chain
+  } else {
+   set newchain $tag
+  }
+  variable runTmpDir
+  if {$runTmpDir ne ""} {
+   set fname [file join $runTmpDir "copy_[clock clicks]_$tag.pdb"]
+  } else {
+   set fname [file join [tempdir] "radtool_[pid]_[clock clicks]_$tag.pdb"]
+  }
+  set fh [open $fname w]
+  puts $fh "REMARK RADtool: copy of chain $chain of VMD molecule $molid ([molinfo $molid get name])"
+  set i 0
+  foreach a [$sel get {name resname resid insertion altloc x y z occupancy beta segname atomicnumber element}] {
+   lassign $a name resname resid ins alt x y z occ beta seg anum elem
+   incr i
+   if {$i < 100000} {
+    set idx [format %5d $i]
+   } elseif {$i < 1048576} {
+    set idx [format %05x $i]
+   } else {
+    set idx "*****"
+   }
+   if {$resid < 10000} {
+    set rid [format %4d $resid]
+   } elseif {$resid < 65536} {
+    set rid [format %04x $resid]
+   } else {
+    set rid "****"
+   }
+   # atom names shorter than 4 characters start in column 14, as VMD writes them
+   if {[string length $name] < 4} {
+    set name [format " %-3s" $name]
+   }
+   set altc [string index $alt 0]
+   if {$altc eq ""} { set altc " " }
+   set insc [string index $ins 0]
+   if {$insc eq ""} { set insc " " }
+   if {$anum < 1} {
+    set el "  "
+   } else {
+    set el [string toupper [string range $elem 0 1]]
+   }
+   puts $fh [format "%-6s%5s %4s%s%-4s%s%4s%s   %8.3f%8.3f%8.3f%6.2f%6.2f      %-4s%2s" \
+    "ATOM  " $idx $name $altc [string range $resname 0 3] $newchain $rid $insc \
+    $x $y $z $occ $beta [string range $seg 0 3] $el]
+  }
+  puts $fh "END"
+  close $fh
+  $sel delete
+  lappend tmpCopies $fname
+  set desc "chain $chain of VMD molecule $molid ([molinfo $molid get name])"
+  if {$newchain ne $chain} {
+   append desc " (named chain $newchain in the temporary copy)"
+  }
+  return [list $fname $newchain $desc]
+ }
+
+ proc remove_copies {} {
+  variable tmpCopies
+  foreach f $tmpCopies {
+   catch {file delete $f}
+  }
+  set tmpCopies {}
+ }
+
  proc parse_args {in} {
   variable radenv
   set in [join $in]
@@ -289,6 +610,8 @@ $RADREF
   set flags(s) "SMALLPDB"
   set flags(lc) "CHAIN_LrRNA"
   set flags(sc) "CHAIN_SrRNA"
+  set flags(lmolid) "LMOLID"
+  set flags(smolid) "SMOLID"
   set flags(savepdb) "SAVENAME"
   set flags(traj) "LOADTRAJ"
   set flags(stamp) "STAMP"
@@ -323,6 +646,7 @@ $RADREF
   set flags(precision) "PRECISION"
   set flags(bundle) "BUNDLE"
   set flags(download) "DOWNLOAD"
+  set flags(csv) "CSVOUT"
  
   # set up reverse lookup.
   foreach name [array names flags] {
@@ -394,14 +718,14 @@ $RADREF
    }
   }
   # check that single file names were provided.
-  foreach name {LARGEPDB TRAJOUT SMALLPDB READALIGNMENT READCORES CORESOUT} {
+  foreach name {LARGEPDB TRAJOUT SMALLPDB READALIGNMENT READCORES CORESOUT CSVOUT} {
    if {[info exists called($name)]  && [llength $called($name)] != 1} {
     error  "Must provide a single file with option $flagname($name)"
    }
   }
  
   # check that single values were provided.
-  foreach name {HEADFIRST HEADLAST TRAJSEGLENGTH CHAIN_LrRNA CHAIN_SrRNA PRECISION ANIMATE} {
+  foreach name {HEADFIRST HEADLAST TRAJSEGLENGTH CHAIN_LrRNA CHAIN_SrRNA PRECISION ANIMATE LMOLID SMOLID} {
    if {[info exists called($name)]  && [llength $called($name)] != 1} {
     error  "Must provide a single value with option $flagname($name)"
    }
@@ -441,6 +765,26 @@ $RADREF
    set called(PRECISION) 1
   }
  
+  # molecules already loaded in VMD (-lmolid / -smolid): analyze a copy
+  foreach {mflag fflag cflag sub tag} {LMOLID LARGEPDB CHAIN_LrRNA LSU L SMOLID SMALLPDB CHAIN_SrRNA SSU S} {
+   if { ! [info exists called($mflag)] } { continue }
+   if { [info exists called($fflag)] } {
+    error "Can not use $flagname($mflag) and $flagname($fflag) together: give either a file or a loaded molecule for the $sub."
+   }
+   foreach other {BUNDLE DOWNLOAD LOADTRAJ} {
+    if { [info exists called($other)] } {
+     error "Can not use $flagname($mflag) and $flagname($other) together."
+    }
+   }
+   if { ! [info exists called($cflag)] } {
+    error "$flagname($mflag) requires the chain ID of the $sub rRNA ($flagname($cflag))."
+   }
+   lassign [copy_loaded_chain $called($mflag) $called($cflag) $tag] cfile cchain desc
+   set called($fflag) $cfile
+   set called(${tag}DESC) $desc
+   set called($cflag) $cchain
+  }
+
   # check for required flags
   if { ! [info exists called(LOADTRAJ)] && ! [info exists called(BUNDLE)] && ! [info exists called(DOWNLOAD)] } {
    if { ! [info exists called(ONLYSSU)] } {
@@ -583,6 +927,22 @@ $RADREF
   # we will use the output file name to define a file prefix for temporary STAMP files
   set tmp [lindex [split $called(OUTPUT) "/"] end]
   regsub -all \\.  "ribrottmp$tmp" "" called(TMPNAME)
+  set called(TMPNAME) [tmppath $called(TMPNAME)]
+  if {[info exists called(CSVOUT)]} {
+   variable runStartDir
+   set c $called(CSVOUT)
+   if {[file pathtype $c] eq "relative" && $runStartDir ne ""} {
+    set c [file join $runStartDir $c]
+   }
+   set c [file normalize $c]
+   if {![file writable [file dirname $c]]} {
+    error "Unable to write the CSV file ($c)\nMust have write access to save to this directory"
+   }
+   if {[file exists $c] && ![file writable $c]} {
+    error "Unable to write to the CSV file ($c)"
+   }
+   set called(CSVOUT) $c
+  }
 
   return [array get called]
  }
@@ -1656,6 +2016,7 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
     # LOOP OVER TRAJECTORY
     for {set framen 0} {$framen < $nf} {incr framen} { 
      # update the frame
+     if {$framen % 10 == 0} { progress "Trajectory: frame [expr {$framen + 1}] of $nf" }
      $RTD(p1_LrRNA) frame $framen
      $RTD(p1_body) frame $framen
      $RTD(p1_head) frame $framen
@@ -1691,6 +2052,7 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
    # LOOP OVER TRAJECTORY
    for {set framen 0} {$framen < $nf} {incr framen} { 
     # update the frame
+    if {$framen % 10 == 0} { progress "Trajectory: frame [expr {$framen + 1}] of $nf" }
     $RTD(p1_LrRNA) frame $framen
     $RTD(p1_body) frame $framen
     $RTD(p1_head) frame $framen
@@ -1869,7 +2231,11 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
    if { ! [info exists options(ONLYSSU)] } {
     if { [info exists options(LARGEPDB)] } {
      set LARGEPDB $options(LARGEPDB)
-     puts $options(OUTPUT) "    LSU rRNA structure file: $LARGEPDB"
+     if {[info exists options(LDESC)]} {
+      puts $options(OUTPUT) "    LSU rRNA structure: $options(LDESC)"
+     } else {
+      puts $options(OUTPUT) "    LSU rRNA structure file: $LARGEPDB"
+     }
      if {[catch {
       set ID_LARGE  [mol new $LARGEPDB waitfor -1]
       set fullfilenames($ID_LARGE) [file normalize $LARGEPDB]
@@ -1884,7 +2250,11 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
    } 
    if { [info exists options(SMALLPDB)] } {
     set SMALLPDB $options(SMALLPDB)
-    puts $options(OUTPUT) "    SSU rRNA structure file: $SMALLPDB"
+    if {[info exists options(SDESC)]} {
+     puts $options(OUTPUT) "    SSU rRNA structure: $options(SDESC)"
+    } else {
+     puts $options(OUTPUT) "    SSU rRNA structure file: $SMALLPDB"
+    }
     if { [info exists options(LARGEPDB)] && $LARGEPDB eq $SMALLPDB } {
      set ID_SMALL $ID_LARGE
     } else {
@@ -1945,6 +2315,42 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
   mol modcolor $repid $MOL_ID ColorID $COLOR 
  }
  
+ # Write a list of residue numbers compactly, as ranges ("1 to 120 125 130 to 400").
+ # It selects the same residues as the full list, but keeps the selection text
+ # short: VMD echoes each representation command into a fixed 8 KB message
+ # buffer, and a longer command (e.g. every residue of a complete E. coli
+ # 23S rRNA) overflows it, which crashes VMD builds that check for overflows.
+ proc resid_ranges {RESIDUES} {
+  set ints {}
+  set other {}
+  foreach r $RESIDUES {
+   if {[string is integer -strict $r]} {
+    lappend ints $r
+   } else {
+    lappend other $r
+   }
+  }
+  set out {}
+  set ints [lsort -integer -unique $ints]
+  set n [llength $ints]
+  set i 0
+  while {$i < $n} {
+   set first [lindex $ints $i]
+   set j $i
+   while {$j + 1 < $n && [lindex $ints [expr {$j + 1}]] == [lindex $ints $j] + 1} {
+    incr j
+   }
+   set last [lindex $ints $j]
+   if {$j - $i >= 2} {
+    lappend out $first to $last
+   } else {
+    for {set k $i} {$k <= $j} {incr k} { lappend out [lindex $ints $k] }
+   }
+   set i [expr {$j + 1}]
+  }
+  return [concat $out $other]
+ }
+
  proc drawreptube {MOL_ID RESIDUES WIDTH COLOR {onoff "off"}} {
  
   # make a rep and draw in tubes
@@ -1956,6 +2362,7 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
   } elseif { [regexp -nocase {^(\s+)?[0-9]} $RESIDUES ] != 1  } {
    mol modselect $repid $MOL_ID "$RESIDUES" 
   } else {
+   if {[regexp {^[-0-9\s]+$} $RESIDUES]} { set RESIDUES [resid_ranges $RESIDUES] }
    mol modselect $repid $MOL_ID "resid $RESIDUES" 
   }
   mol modstyle $repid $MOL_ID Tube $WIDTH 12.000000
@@ -1970,6 +2377,7 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
   } elseif { [regexp -nocase {^(\s+)?[0-9]} $RESIDUES ] != 1  } {
    mol modselect 0 $ID "$RESIDUES"
   } else {
+   if {[regexp {^[-0-9\s]+$} $RESIDUES]} { set RESIDUES [resid_ranges $RESIDUES] }
    mol modselect 0 $ID "resid $RESIDUES"
   }
   mol modstyle  0 $ID Tube $WIDTH 12.000000
@@ -2268,6 +2676,7 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
    # in findseqaligned, only get a list of residue numbers, don't perform sequence alignment.
   }
   
+  progress "Locating the SSU head (sequence alignment)"
   set tind [findseqaligned options $seqlistonly] 
  
   if { ! [info exists options(ONLYLSU)] } {
@@ -2385,8 +2794,11 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
     set sepbody "body"
    }
  
+   set nstamp [expr {[info exists options(ONLYSSU)] ? 2 : 3}]
+   progress "STAMP alignment 1 of $nstamp: small subunit head (can take a minute)"
    puts $options(OUTPUT) "\nstarting STAMP alignment of small subunit rRNA, head"
    array set stamphead  [dostructurealignments options $options(SMALLPDB) $CHAIN_ID_SrRNA smallmap $options(HEADREF) "Y" $sephead $h_head_b $h_head_e]
+   progress "STAMP alignment 2 of $nstamp: small subunit body (can take a minute)"
    puts $options(OUTPUT) "\nstarting STAMP alignment of small subunit rRNA, body"
    array set stampbody [dostructurealignments options  $options(SMALLPDB) $CHAIN_ID_SrRNA smallmap $options(BODYREF) "Y" $sepbody $b_head_b $b_head_e]
   }
@@ -2394,6 +2806,11 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
   if { ! [info exists options(ONLYSSU)] } {
    set CHAIN_ID_LrRNA $options(CHAIN_LrRNA)
    array set largemap [lindex $tind 0]
+   if {[info exists nstamp]} {
+    progress "STAMP alignment 3 of 3: large subunit (can take a minute)"
+   } else {
+    progress "STAMP alignment of the large subunit (can take a minute)"
+   }
    puts $options(OUTPUT) "\nstarting STAMP alignment of large subunit rRNA"
    array set stamplarge [dostructurealignments options $options(LARGEPDB) $CHAIN_ID_LrRNA largemap $options(LARGEREF) "E" "all" 0 0]
   } else {
@@ -2629,7 +3046,7 @@ Generated by RADtool v$radversion, on [clock format [clock second] -format "%D %
   ####### Get common residues in a domain
   set SEL [atomselect $MOL_ID "chain \"$CHAIN_ID\" and resid $COMMON and name P and not insertion A to Z and not altloc B to Z"]
   upvar $optin options
-  set TMPNAME [expr {int(rand()*1000000)}]
+  set TMPNAME [tmppath [expr {int(rand()*1000000)}]]
   set tmpname "$TMPNAME.pdb"
   $SEL writepdb "$tmpname"
  
@@ -2721,8 +3138,121 @@ proc printusage {} {
  variable NGUYENREF
  variable RADREF
  puts "
+RADtool usage:  RADtool <options>     (type this in the TkConsole of VMD;
+                                      the GUI is under Extensions > Analysis)
 
-       More usage information:
+   Typical command lines:
+       Analyze a ribosome whose two subunits are in one file (recommended: -stamp)
+           RADtool -l 4v9d.cif -lc DA -s 4v9d.cif -sc BA -stamp
+       Analyze subunits stored in two files, and save the results
+           RADtool -l lsu.pdb -lc A -s ssu.pdb -sc B -stamp -o results.txt
+       Analyze molecules that are already loaded in VMD (molecule IDs 0 and 1)
+           RADtool -lmolid 0 -lc A -smolid 1 -sc B -stamp
+       Download a structure, analyze every ribosome in it, and keep a table
+           RADtool -download 4v9d -stamp -csv angles.csv
+       Analyze an isolated small subunit (head orientation only)
+           RADtool -s ssu.pdb -sc A -SSUonly -stamp
+       Analyze a trajectory (after saving the alignment from one structure)
+           RADtool -l conf.pdb -lc A -s conf.pdb -sc B -stamp -align_out conf.align
+           RADtool -traj conf.pdb traj.xtc -lc A -sc B -align_in conf.align -ot angles.dat
+       Check that RADtool works on this computer
+           RADtool -test
+
+   1. Input (structural model information):
+       -l <file>         : file that contains the large subunit
+                             pdb or cif format are supported
+       -lc <int/char>    : chain ID of large rRNA (23S in bacteria)
+                             one letter for PDB, or 1+ letters for cif 
+       -s <file>         : file that contains the small subunit (-l and -s may be the same) 
+       -sc <int/char>    : chain ID of small rRNA (16S in bacteria)
+       -lmolid <int>     : analyze a molecule already loaded in VMD, instead of -l
+                             (give its VMD molecule ID; use with -lc). RADtool works
+                             on a copy, so the loaded molecule is not changed.
+       -smolid <int>     : same as -lmolid, for the small subunit (use with -sc)
+       -bundle <list>    : list of names of structure files (PDB/cif) that should be analyzed.  
+                             This option will indicate that all files should be read. 
+                             RADtool will attempt to identify all LSU-SSU pairs (or just SSUs, 
+                             if -SSUonly is used, or just LSUs if -LSUonly is given), and then 
+                             analyze each identified ribosome
+       -download <name>  : name is a 4-letter RCSB accession code.  RADtool will attempt to 
+                             download the bundle, individual PDB, or cif file.
+                             -download automatically activated -bundle capabilities 
+       -SSUonly          : only calculate angles for SSU head, relative to SSU body
+       -LSUonly          : only align the LSU to the reference and quit
+       -traj <list>      : list of files containing the trajectory (e.g. \"conf.pdb traj.xtc\")
+                             Note: The first file (e.g. PDB) is not analyzed.  It is only
+                                   read in to obtain atom/residue names and numbers. 
+       -t_first \[0\] \ \    : first frame to analyze
+       -t_last	\[-1\] \ \    : last frame to analyze. -1 indicates all.
+       -t_step \[1\]  \ \    : analyze every every Nth frame
+       -t_seglength <int>: load and analyze N frames as a time
+
+   2. Alignment (E. coli numbering and core residues):
+       -stamp            : (recommended) perform STAMP alignment of large and small 
+                             rRNA (body and head) to determine E.coli numbering
+       -align_in <file>  : read alignment to E.coli numbering from file
+       -cores_in <file>  : read the definitions of the cores from file
+                             This implies -notall
+       -findhead2        : use alternate method for guessing the head location
+                             This can be useful if the head can not be 
+                             automatically identified
+       -findhead3        : Another alternate method for guessing the head location
+       -h_f              : first residue of small subunit head (ResID in the input model)
+       -h_l              : last residue of small subunit head (ResID in the input model)
+                             note: -h_f and -h_l should only be necessary if alignment
+                                   failed when using -stamp alone
+       -notall           : only use predefined \"core\" residues, and do not try to use 
+                             all residues (in LSU, SSU head and SSU body) during structural 
+                             alignment steps.  
+       -noprune          : do not prune the core groups 
+       -pruneby \[2\]      : calculate orientation based only on residues (P atoms) 
+                             that are within N Angstroms (default 2) in the reference 
+                             E. coli model and the input model 
+
+   3. Output:
+       -o <file>         : angle output file (stdout, if not given)
+                             Note: this option applies when analyzing a single structure.
+       -e <file>         : error file (stderr, if not given)
+       -csv <file>       : also write the angles and translations as a table (CSV), 
+                             one row per analyzed ribosome, for spreadsheets or scripts.
+                             Rows are added to the file if it already exists 
+                             (use -overwrite to start a new file).
+       -ot <file>        : trajectory angle output file
+       -align_out <file> : output file to store the alignments
+       -cores_out <file> : output file to store the utilized core residues
+       -savepdb <file>   : name of files to save aligned LSU and SSU rRNA
+                             file will be named <file>_SSU.pdb and <file>_LSU.pdb
+       -overwrite        : overwrite any existing files
+       -precision \[1\]    : number of decimals to include for calculated angles
+
+   4. Visualization and animation:
+       Tip: ribosomes are easier to see in the orthographic view
+            (Display > Orthographic, or: display projection orthographic)
+       -animate <seq>    : depict the orientation in terms of rotation (r), tilt (t) 
+                             and translation (tr). The animation is made during the
+                             analysis, so give -animate together with the structure.
+                             seq is the sequence of motions to show.
+                             Supported values: r_t_tr, t_r_tr, tr_r_t, tr_t_r
+       -animate2         : depict the orientation change between two ribosomes that
+                             were already analyzed in this VMD session.
+                             Lists the analyzed ribosomes, then asks for the start/end
+                             index, the number of frames and which structure to show 
+
+   5. Help, testing and developer options:
+       -help             : see the list of options
+       -moreinfo         : see a detailed description of RADtool,
+                             including visualization and analysis features
+       -test             : run a series of internal checks to verify RADtool
+                             is working properly (single structures, a few minutes)
+       -test list        : list the names of the individual tests
+       -test <names>     : run only the named test(s), e.g. -test basic stamp
+       -testall          : run all checks, including trajectory tests
+       -testtraj         : run only the trajectory tests
+       -dump             : save lots of stuff to the output file
+                             (vectors, axes and transformation matrices)
+
+
+   About RADtool:
        This tool describes subunit orientations in terms of Euler
        Angles, as first applied to describe ribosome simulations in:
 
@@ -2755,97 +3285,6 @@ $RADREF
                   4V9D:DA,BA (unrotated) and 4V9D:CA,AA (rotated body)
        		  4V9D:DA,BA (unrotated) and 4V4Q:DB,CA (rotated head)
        	- rigid-body alignment now uses 4V9D:DA,BA
-
-While the GUI is suitable for most purposes, one may also use the command-based interface by issuing the command \"RADtool\" in the TkConsole of VMD.  
-
-When using the command-line interface, the following flags are supported:
-
-   Structural Model Information:
-       -l <file>         : file that contains the large subunit
-                             pdb or cif format are supported
-       -lc <int/char>    : chain ID of large rRNA (23S in bacteria)
-                             one letter for PDB, or 1+ letters for cif 
-       -s <file>         : file that contains the small subunit (-l and -s may be the same) 
-       -sc <int/char>    : chain ID of small rRNA (16S in bacteria)
-       -bundle <list>    : list of names of structure files (PDB/cif) that should be analyzed.  
-                             This option will indicate that all files should be read. 
-                             RADtool will attempt to identify all LSU-SSU pairs (or just SSUs, 
-                             if -SSUonly is used, or just LSUs if -LSUonly is given), and then 
-                             analyze each identified ribosome
-       -download <name>  : name is a 4-letter RCSB accession code.  RADtool will attempt to 
-                             download the bundle, individual PDB, or cif file.
-                             -download automatically activated -bundle capabilities 
-
-   Output Options:
-       -o <file>         : angle output file (stdout, if not given)
-                             Note: this option applies when analyzing a single structure.
-       -e <file>         : error file (stderr, if not given)
-       -ot <file>        : trajectory angle output file
-       -align_out <file> : output file to store the alignments
-       -cores_out <file> : output file to store the utilized core residues
-       -savepdb <file>   : name of files to save aligned LSU and SSU rRNA
-                             file will be named <file>_SSU.pdb and <file>_LSU.pdb
-       -overwrite        : overwrite any existing files
-       -precision \[1\]    : number of decimals to include for calculated angles
-       -dump             : save lots of stuff to the output file
-
-   Alignment options:
-       -stamp            : (recommended) perform STAMP alignment of large and small 
-                             rRNA (body and head) to determine E.coli numbering
-       -align_in <file>  : read alignment to E.coli numbering from file
-       -cores_in <file>  : read the definitions of the cores from file
-                             This implies -notall
-       -SSUonly          : only calculate angles for SSU head, relative to SSU body
-       -LSUonly          : only align the LSU to the reference and quit
-       -findhead2        : use alternate method for guessing the head location
-                             This can be useful if the head can not be 
-                             automatically identified
-       -findhead3        : Another alternate method for guessing the head location
-
-
-   Additional STAMP options:
-       -h_f              : first residue of small subunit head (ResID in the input model)
-       -h_l              : last residue of small subunit head (ResID in the input model)
-                             note: -h_f and -h_l should only be necessary if alignment
-                                   failed when using -stamp alone
-       -notall           : only use predefined \"core\" residues, and do not try to use 
-                             all residues (in LSU, SSU head and SSU body) during structural 
-                             alignment steps.  
-       -noprune          : do not prune the core groups 
-       -pruneby \[2\]      : calculate orientation based only on residues (P atoms) 
-                             that are within N Angstroms (default 2) in the reference 
-                             E. coli model and the input model 
-
-   Animation option:
-       -animate <seq>    : depict the orientation in terms of rotation (r), tilt (t) 
-                             and translation (tr). 
-                             seq is the sequence of motions to show.
-                             Supported values: r_t_tr, t_r_tr, tr_r_t, tr_t_r
-       -animate2         : depict the orientation change between two ribosomes analyzed
-                             Ribosome IDs of start/end are given interactively
-                             Number of frames is given interactively
-                             Interactively indicate which structure model is visualized 
-
-   Trajectory-specific options:
-       -traj <list>      : list of files containing the trajectory (e.g. \"conf.pdb traj.xtc\")
-                             Note: The first file (e.g. PDB) is not analyzed.  It is only
-                                   read in to obtain atom/residue names and numbers. 
-       -t_first \[0\] \ \    : first frame to analyze
-       -t_last	\[-1\] \ \    : last frame to analyze. -1 indicates all.
-       -t_step \[1\]  \ \    : analyze every every Nth frame
-       -t_seglength <int>: load and analyze N frames as a time
-
-   Other options:
-       -help             : see the list of options
-       -moreinfo         : see a detailed description of RADtool,
-                             including visualization and analysis features
-       -test             : run a series of internal checks to verify RADtool
-                             is working properly
-       -testall          : run a series of internal checks to verify RADtool
-                             is working properly, including trajectory tests
-       -testtraj         : run a series of internal checks to verify RADtool
-                             is working properly, only test trajectory options
-
 
        For more information about this tool, see:
             http://radtool.org
@@ -3148,6 +3587,74 @@ When using the command-line interface, the following flags are supported:
   return $new
  }
  
+# Machine-readable output (-csv): one row per analyzed ribosome.  Rows are
+# added to an existing file, unless -overwrite is given (then the file is
+# started again at the first row written in this RADtool run).
+variable csvWritten {}
+proc csv_quote {v} {
+ if {[regexp {[",\n]} $v]} {
+  return "\"[string map {\" \"\"} $v]\""
+ }
+ return $v
+}
+proc csv_header {} {
+ set h {index LSU SSU body_rotation body_tilt body_tilt_direction}
+ lappend h body_translation_x body_translation_y body_translation_z
+ lappend h head_rotation head_tilt head_tilt_direction
+ lappend h head_translation_x head_translation_y head_translation_z
+ lappend h ER_body_rotation ER_body_translation_x ER_body_translation_y ER_body_translation_z
+ lappend h ER_head_rotation ER_head_translation_x ER_head_translation_y ER_head_translation_z
+ lappend h RMSD_LSU RMSD_body RMSD_head
+ return [join $h ,]
+}
+proc write_csv_row {file overwrite fields} {
+ variable csvWritten
+ # vectors (translations) become three columns; missing values stay empty
+ set index [lindex $fields 0]
+ set row [list $index]
+ foreach v [lrange $fields 1 2] { lappend row [csv_quote $v] }
+ set k 3
+ foreach kind {s s s v s s s v s v s v s s s} {
+  set v [lindex $fields $k]
+  incr k
+  if {$v eq "not defined" || $v eq "N/A"} { set v "" }
+  if {$kind eq "v"} {
+   if {[llength $v] == 3} {
+    lappend row {*}$v
+   } else {
+    lappend row "" "" ""
+   }
+  } else {
+   lappend row $v
+  }
+ }
+ set key [file normalize $file]
+ if {$key ni $csvWritten && $overwrite} {
+  set mode w
+ } else {
+  set mode a
+ }
+ set needheader [expr {$mode eq "w" || ![file exists $file] || [file size $file] == 0}]
+ set f [open $file $mode]
+ if {$needheader} {
+  puts $f [csv_header]
+ }
+ puts $f [join $row ,]
+ close $f
+ if {$key ni $csvWritten} { lappend csvWritten $key }
+}
+
+# When the Euler-Rodrigues rotation is very small, the rotation axis (and so
+# the axis point and the translation along the axis) is poorly defined.
+proc ER_note {part angle} {
+ if {[string is double -strict $angle] && abs($angle) < 1.0} {
+  return "        Note: the $part E-R rotation is below 1 degree, so its rotation axis
+              (axis vector and point) and the translation along that axis
+              are not well defined and may vary a lot between similar models.\n"
+ }
+ return ""
+}
+
 proc print_results { optin ID_LARGE ID_SMALL CHAIN_ID_LrRNA CHAIN_ID_SrRNA body_rotation body_phi body_psi body_tilt body_tilt_direction body_tilt_vector body_translation body_origin head_rotation head_phi head_psi head_tilt head_tilt_direction head_tilt_vector head_translation head_origin RMSD_LrRNA RMSD_body RMSD_head NUM_LrRNA MATCH_LrRNA NUM_BODY MATCH_BODY NUM_HEAD MATCH_HEAD vec_body_ref vec_body_fit vec_head_ref vec_head_fit ERvec_body ERangle_body ERvec_head ERangle_head nalignLrRNA nalignSrRNA nchangeLrRNA nchangeSrRNA COR_body minimum_translation_body COR_head minimum_translation_head deltaabs_body deltaabs_head Mlarge Mbody Mhead} {
  variable radenv
 
@@ -3168,6 +3675,11 @@ proc print_results { optin ID_LARGE ID_SMALL CHAIN_ID_LrRNA CHAIN_ID_SrRNA body_
   set head_e $options(HEADLAST)
  }
  set SSU_pdb [molinfo $ID_SMALL get filename]
+ if {[info exists options(SDESC)]} {
+  set Sin $options(SDESC)
+ } else {
+  set Sin "chain $CHAIN_ID_SrRNA of file $SSU_pdb"
+ }
 
  # format all lists before writing
  set head_translation [format_list $head_translation "%.${tprec}f"]
@@ -3238,7 +3750,11 @@ proc print_results { optin ID_LARGE ID_SMALL CHAIN_ID_LrRNA CHAIN_ID_SrRNA body_
  } else {
 
   set LSU_pdb [molinfo $ID_LARGE get filename]
-  set Lin "    large rRNA : chain $CHAIN_ID_LrRNA of file $LSU_pdb (white)\n"
+  if {[info exists options(LDESC)]} {
+   set Lin "    large rRNA : $options(LDESC) (white)\n"
+  } else {
+   set Lin "    large rRNA : chain $CHAIN_ID_LrRNA of file $LSU_pdb (white)\n"
+  }
   set body_translation [format_list $body_translation "%.${tprec}f"]
   set deltaabs_body [format_list $deltaabs_body "%.${tprec}f"]
   set body_origin [format_list $body_origin "%.8f"]
@@ -3303,7 +3819,7 @@ proc print_results { optin ID_LARGE ID_SMALL CHAIN_ID_LrRNA CHAIN_ID_SrRNA body_
   set matchLrRNA2 "        large rRNA (blue) : $MATCH_LrRNA of $NUM_LrRNA\n" 
   set rmsdL "        large rRNA = $RMSD_LrRNA\n"
   set ERBODY "        body rotation        = $ERangle_body 
-$bodyERvecdump        body translation     = $minimum_translation_body\n\n"
+$bodyERvecdump        body translation     = $minimum_translation_body\n[ER_note body $ERangle_body]\n"
   set EULBODY "        body: $body_phi, $body_tilt, $body_psi\n"
   set BODYROT "        body rotation        = $body_rotation
         body tilt            = $body_tilt
@@ -3326,6 +3842,30 @@ $bodyvecdump        body translation     = $body_translation\n\n"
    return [list $body_rotation $body_tilt $body_tilt_direction $body_tilt_vector $body_origin $body_translation $body_phi $body_tilt $body_psi $ERangle_body $ERvec_body $minimum_translation_body $COR_body $head_rotation $head_tilt $head_tilt_direction $head_tilt_vector $head_origin $head_translation $head_phi $head_tilt $head_psi $ERangle_head $ERvec_head $minimum_translation_head $COR_head]
   } 
  } 
+
+ if {[info exists options(CSVOUT)]} {
+  if {[info exists options(ONLYSSU)]} {
+   set Ldesc ""
+   foreach v {body_rotation body_tilt body_tilt_direction body_translation ERangle_body minimum_translation_body RMSD_LrRNA} {
+    set csv_$v ""
+   }
+  } else {
+   if {[info exists options(LDESC)]} {
+    set Ldesc $options(LDESC)
+   } else {
+    set Ldesc "chain $CHAIN_ID_LrRNA of file $LSU_pdb"
+   }
+   foreach v {body_rotation body_tilt body_tilt_direction body_translation ERangle_body minimum_translation_body RMSD_LrRNA} {
+    set csv_$v [set $v]
+   }
+  }
+  write_csv_row $options(CSVOUT) [info exists options(OVERWRITE)] [list \
+   [expr {[llength $radenv(RADtoolhistory)] - 1}] $Ldesc $Sin \
+   $csv_body_rotation $csv_body_tilt $csv_body_tilt_direction $csv_body_translation \
+   $head_rotation $head_tilt $head_tilt_direction $head_translation \
+   $csv_ERangle_body $csv_minimum_translation_body $ERangle_head $minimum_translation_head \
+   $csv_RMSD_LrRNA $RMSD_body $RMSD_head]
+ }
 
  if { [info exists options(PRUNE)]} {
   set pruneinfo " (after pruning, cutoff $options(PRUNEBY) Angstroms)"
@@ -3358,7 +3898,7 @@ $matchLrRNA2        small body (red)  : $MATCH_BODY of $NUM_BODY
 ****************** ANALYSIS SUMMARY ******************
  
 INPUT MODEL	
-$Lin    small rRNA : chain $CHAIN_ID_SrRNA of file $SSU_pdb (cyan)
+$Lin    small rRNA : $Sin (cyan)
     
 CALCULATED QUANTITIES 
     Angles in degrees
@@ -3383,7 +3923,7 @@ $headvecdump        head translation     = $head_translation
       Euler-Rodrigues Based Decomposition (Origin - 4V9D:DA,BA): 
 $ERBODY        head rotation        = $ERangle_head 
 $headERvecdump        head translation     = $minimum_translation_head
-$transMatricesdump
+[ER_note head $ERangle_head]$transMatricesdump
 "
 }
  

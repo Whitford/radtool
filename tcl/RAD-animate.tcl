@@ -73,22 +73,55 @@ namespace eval RTANIMATE {
 
  }
  
+ # List the ribosomes analyzed in this VMD session, with the index numbers
+ # used by -animate2 (and the "More Animation Options" window).
+ proc list_history {} {
+  set RTHIST $::RADTOOL::radenv(RADtoolhistory)
+  if {[llength $RTHIST] == 0} {
+   return 0
+  }
+  puts stderr "\nRibosomes analyzed in this VMD session (use these index numbers):"
+  puts stderr [format "    %-6s %-34s %10s %10s" index "SSU structure (VMD molecule)" "body rot." "head rot."]
+  set i 0
+  foreach h $RTHIST {
+   # entries may be stored as split strings; join gives the 17-element list
+   set h [join $h]
+   set idS [lindex $h 16]
+   if {[catch {set name "$idS ([molinfo $idS get name])"}]} {
+    set name "$idS (no longer loaded)"
+   }
+   if {[lindex $h 15] == -100} {
+    set brot "SSU only"
+   } else {
+    set brot [format %.2f [lindex $h 0]]
+   }
+   puts stderr [format "    %-6s %-34s %10s %10.2f" $i $name $brot [lindex $h 5]]
+   incr i
+  }
+  puts stderr ""
+  return [llength $RTHIST]
+ }
+
  proc RT-animate2 {args} {
   variable rtd
   variable seqrtt
   array unset rtd  
+  if {[llength $::RADTOOL::radenv(RADtoolhistory)] == 0} {
+   error "No ribosomes have been analyzed yet in this VMD session.\n Run RADtool on at least one structure first; the animation is then made between two analyzed ribosomes (or between the reference and one of them)."
+  }
   if { [llength $args] == 5 } {
    lassign $args startmol endmol Nsteps modn seqrtt
   } elseif { [llength $args] == 0} {
    #only allow default animation if called from the command line
    puts stderr "Going to animate between two models"
-   puts stderr "What is the ID of the starting model? Leave blank to animate two most recent models."
+   list_history
+   puts stderr "What is the index (from the list above) of the starting ribosome? Leave blank to animate the two most recent."
    set startmol [gets stdin]
    if { $startmol eq "" } {
     set startmol -1
    }
    if { $startmol != -1 } {
-    puts stderr "What is the ID of the ending model?"
+    puts stderr "What is the index (from the list above) of the ending ribosome?"
     set endmol [gets stdin]
    } else {
     set endmol -1
@@ -130,6 +163,13 @@ namespace eval RTANIMATE {
 
   if { ![string is integer "$endmol"] } {
    error "Model ID of ending model must be an integer (mol #). Found $endmol"
+  }
+  set nhist [llength $::RADTOOL::radenv(RADtoolhistory)]
+  foreach {what idx} [list starting $startmol ending $endmol] {
+   if {[string is integer -strict $idx] && $idx != -1 && ($idx < 0 || $idx >= $nhist)} {
+    list_history
+    error "There is no analyzed ribosome with index $idx (the $what model). Use one of the index numbers listed above (0 to [expr {$nhist - 1}])."
+   }
   }
  
   if { ![string is integer "$Nsteps"] } {
