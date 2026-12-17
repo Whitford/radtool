@@ -137,7 +137,7 @@ namespace eval RADGUI:: {
 
   button $w.all1.structure.a.b.bundlebut -text {Add files} \
     -command {
-      set tempfile [tk_getOpenFile -multiple 1 -parent .]
+      set tempfile [tk_getOpenFile -multiple 1 -parent $::RADGUI::w]
       if {![string equal $tempfile ""]} { 
        lappend RADGUI::BUNDLEfile $tempfile 
         set RADGUI::BUNDLEfilestr ""
@@ -161,7 +161,7 @@ namespace eval RADGUI:: {
 
   button $w.all1.structure.a.b.lsubut -text {Browse} \
     -command {
-      set tempfile [tk_getOpenFile -parent .]
+      set tempfile [tk_getOpenFile -parent $::RADGUI::w]
       if {![string equal $tempfile ""]} { set RADGUI::LSUfile $tempfile }
     }
   # choose a molecule that is already loaded in VMD (RADtool analyzes a copy)
@@ -178,7 +178,7 @@ namespace eval RADGUI:: {
 
   button $w.all1.structure.a.b.ssubut -text {Browse} \
     -command {
-      set tempfile [tk_getOpenFile -parent .]
+      set tempfile [tk_getOpenFile -parent $::RADGUI::w]
       if {![string equal $tempfile ""]} { set RADGUI::SSUfile $tempfile }
     }
   # choose a molecule that is already loaded in VMD (RADtool analyzes a copy)
@@ -251,7 +251,7 @@ Downloaded files will be saved to the same directory as output.}
    proc chooseSaveDir {} {
     set gooddir 0
     while { $gooddir == 0 } {
-     set dir [ tk_chooseDirectory -mustexist true -title "Choose Save Directory" -initialdir RADGUI::saveDir  ]
+     set dir [ tk_chooseDirectory -mustexist true -parent $::RADGUI::w -title "Choose Save Directory" -initialdir $::RADGUI::saveDir  ]
      if { $dir == "" } {
       return
      }
@@ -259,7 +259,7 @@ Downloaded files will be saved to the same directory as output.}
       set gooddir 1
       set RADGUI::saveDir $dir
      } else {
-      tk_messageBox -type ok -message "Error: $dir is not writable"
+      tk_messageBox -type ok -parent $::RADGUI::w -message "Error: $dir is not writable"
      }
     }
    }
