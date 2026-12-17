@@ -124,8 +124,49 @@ namespace eval RTTESTS {
  
  
     set matchhead [regexp {(-head$)} $name]
+    set matchlsu [regexp {^lsu-} $name]
  
-    if { $matchhead == 0 } {
+    if { $matchlsu == 1 } {
+     # LSU only: name|file|LSU chain|expected values (STAMP-aligned residues,
+     # residues used for the fit, RMSD, fit rotation by rows, fit translation)
+     incr numtests
+     ::RADTOOL::progress_context "Test $numtests of $ntotal: $name"
+     if { [llength $thistest] != 4 } {
+      puts "warning: testlist file has wrong number of entries: $thistest"
+      puts "skipping test"
+      continue
+     }
+     set l [lindex $thistest 1]
+     set lc [lindex $thistest 2]
+     set vals [lindex $thistest 3]
+     set t0 [clock milliseconds]
+     puts "Starting test: $name"
+     if { $name eq "lsu-stamp" } {
+      set values [callRAD -precision 2 -stamp -LSUonly -l $PDBDIR/$l -lc $lc -o $tdir/ribrottesting.tmpfile -overwrite]
+     } elseif { $name eq "lsu-stamp-outin" } {
+      set values [callRAD -precision 2 -stamp -LSUonly -l $PDBDIR/$l -lc $lc -o $tdir/ribrottesting.tmpfile -align_out $tdir/tmp.ao -cores_out $tdir/tmp.co -overwrite]
+      set values [callRAD -precision 2 -LSUonly -l $PDBDIR/$l -lc $lc -o $tdir/ribrottesting.tmpfile -align_in $tdir/tmp.ao -cores_in $tdir/tmp.co -overwrite]
+      removetmpfiles $tdir
+     } elseif { $name eq "lsu-stamp-noprune" } {
+      set values [callRAD -precision 2 -stamp -LSUonly -noprune -notall -l $PDBDIR/$l -lc $lc -o $tdir/ribrottesting.tmpfile -overwrite]
+     } else {
+      puts "ERROR: name $name not recognized"
+      cd $origDir
+      return
+     }
+     lassign [compareline $vals $values $thresh] pass difflist
+     if {$pass == 1} {
+      puts "Passed test: $name ([elapsed $t0])\n"
+      lappend passed $name
+     } else {
+      puts stderr "Failed test: $name ([elapsed $t0])\nexpected:\n$vals\nobtained:\n$values"
+      if { $values ne {} } {
+       puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quanties smaller than 50, or [expr $thresh*10] otherwise):\n [join $difflist]\n\n"
+      }
+      lappend failed $name
+     }
+     removertmpfile $tdir
+    } elseif { $matchhead == 0 } {
      incr numtests
      ::RADTOOL::progress_context "Test $numtests of $ntotal: $name"
      if { [llength $thistest] < 6 && $name ne "bundle" && $name ne "bundlecif" } {
@@ -438,6 +479,7 @@ namespace eval RTTESTS {
    traj.segment { return "trajectory, read in segments (approx. [format_time [test_seconds $n]])" }
    bundle*      { return "multi-file bundle (approx. [format_time [test_seconds $n]])" }
    *-head       { return "isolated SSU (approx. [format_time [test_seconds $n]])" }
+   lsu-*        { return "isolated LSU (approx. [format_time [test_seconds $n]])" }
    default      { return "LSU + SSU (approx. [format_time [test_seconds $n]])" }
   }
  }
@@ -450,6 +492,7 @@ namespace eval RTTESTS {
   alignin-prune-head 1 alignin-prune-all-head 2 stamp-outin-head 8
   alignin 2 alignin-prune 2 alignin-prune-all 3 stamp 40 stamp-single 14
   findhead 25 findhead-outin 25 findhead-outin-sub 25 bundle 11 bundlecif 32
+  lsu-stamp 5 lsu-stamp-outin 6 lsu-stamp-noprune 10
   traj.full 3 traj.skip 3 traj.segment 3
  }
  proc test_seconds {n} {

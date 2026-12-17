@@ -81,6 +81,8 @@ If the testing is successful, then you will recieve the message:
 
 If you do not receive this message, let us know.
 
+Three of the tests analyze an isolated LSU (-LSUonly): lsu-stamp (T. thermophilus 23S, from 5DFE), lsu-stamp-outin (S. cerevisiae 25S, from 3J78; -align_out/-cores_out, then -align_in/-cores_in) and lsu-stamp-noprune (human mitochondrial 16S, from 3J9M). Each test file (share/testfiles/*-lsu.pdb) holds only that rRNA chain, renamed to chain A. Each test checks the number of STAMP-aligned residues, the number of residues used for the fit, the RMSD and the fit itself. The reference values are the same as in RADtoolX, the ChimeraX version of RADtool.
+
 
 ****************************************************************************
 
