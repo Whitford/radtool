@@ -47,11 +47,11 @@ namespace eval RTTESTS {
    set only $sel
    puts stderr "Will run the selected test(s): $only"
   } elseif { $mode eq "all" } {
-   puts stderr "Will runs all tests, including trajectories (may be slow)."
+   puts stderr "Will run all tests, including trajectories (may be slow)."
   } elseif {  $mode eq "trajonly" } {
-   puts stderr "Will runs all trajectory tests, only (may be slow)."
+   puts stderr "Will run only the trajectory tests (may be slow)."
   } elseif {  $mode eq "" } {
-   puts stderr "Will runs tests for single structures (not testing trajectories)."
+   puts stderr "Will run tests for single structures (not testing trajectories)."
   } else {
    puts stderr "\"$mode\" is not a supported option with RADtool -test. May run without an option, or with \"all\" or \"trajonly\". These options are only necessary if you plan to analyze trajectories."
    return 
@@ -161,7 +161,7 @@ namespace eval RTTESTS {
      } else {
       puts stderr "Failed test: $name ([elapsed $t0])\nexpected:\n$vals\nobtained:\n$values"
       if { $values ne {} } {
-       puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quanties smaller than 50, or [expr $thresh*10] otherwise):\n [join $difflist]\n\n"
+       puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quantities smaller than 50, or [expr $thresh*10] otherwise):\n [join $difflist]\n\n"
       }
       lappend failed $name
      }
@@ -233,7 +233,7 @@ namespace eval RTTESTS {
      } else {
       puts stderr "Failed test: $name ([elapsed $t0])\nexpected:\n$vals\nobtained:\n$values"
       if { $values ne {} } {
-       puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quanties smaller than 50, or [expr $thresh*10] otherwise):\n $difflist\n\n"
+       puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quantities smaller than 50, or [expr $thresh*10] otherwise):\n $difflist\n\n"
       }
       lappend failed $name
      }
@@ -286,7 +286,7 @@ namespace eval RTTESTS {
       lappend passed $name
      } else {
       puts stderr "Failed test: $name ([elapsed $t0])\nexpected:\n$vals\nobtained:\n$values"
-      puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quanties smaller than 50, or [expr $thresh*10] otherwise):\n [join $difflist]\n\n"
+      puts stderr "The following elements differed from the benchmark by more than the allowable threshold ($thresh for quantities smaller than 50, or [expr $thresh*10] otherwise):\n [join $difflist]\n\n"
       lappend failed $name
      }
      removertmpfile $tdir

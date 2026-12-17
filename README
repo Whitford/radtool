@@ -75,7 +75,7 @@ If you plan to analyze trajectories, then you should instead issue the command:
 
 The test typically takes 5-15 minutes to complete. Note: While testing is running, it is normal for VMD to become temporarily unresponsive.   
 
-If the testing is successful, then you will recieve the message:
+If the testing is successful, then you will receive the message:
 
 	"RADTOOL-TEST PASSED ALL TESTS"
 
@@ -116,7 +116,7 @@ GENERAL NOTE: For all cases below, if you are NOT looking at an E. coli ribosome
 
 
 
-Case 1 (Simplest usage): You want to visualize a ribosome, and all you have is the 4-character RSCB accession code.  In this case, you can tell RADtool to download the set of PDB files (or cif files) and analyze them. The bundle (or single PDB file, or cif) is downloaded, and RADtool automatically identifies all LSU-SSU pairs.  The systems are visualized using a common viewpoint and all angles are reported. 
+Case 1 (Simplest usage): You want to visualize a ribosome, and all you have is the 4-character RCSB accession code.  In this case, you can tell RADtool to download the set of PDB files (or cif files) and analyze them. The bundle (or single PDB file, or cif) is downloaded, and RADtool automatically identifies all LSU-SSU pairs.  The systems are visualized using a common viewpoint and all angles are reported. 
 
 	>RADtool -download <4-character RCSB ID>
 
@@ -191,7 +191,7 @@ This flag will also redraw the input models, in order to simplify the display.
 
 - Linux: For some linux systems, when analyzing a ribosome that has a very long rRNA, RADtool may exit immediately after stamp alignment, without completing. We have found that the same structures work on Windows and OSX. 
 
-- OSX: When using VMD 1.9.4 (pre-release alpha versions), there can be occassional issues with chain IDs when using PDBx/mmCIF files. We anticipate this issue will be resolved when VMD 1.9.4 is released.
+- OSX: When using VMD 1.9.4 (pre-release alpha versions), there can be occasional issues with chain IDs when using PDBx/mmCIF files. We anticipate this issue will be resolved when VMD 1.9.4 is released.
 
 - Rare: Sometimes, PDB structures will have non-rRNA residues that are given the same chainID as the rRNA chains. We have implemented a range of internal checks that will exclude non-rRNA from consideration. However, novel ligands may go unchecked. In those cases, the script will typically exit with an error regarding non-contiguous residue numbers. If that happens, just assign a unique chain ID to the rRNA.
 

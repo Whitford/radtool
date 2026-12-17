@@ -191,7 +191,7 @@ Please check your internet connection and try again later. Alternatively, downlo
   } elseif { $pdblist eq "" } {
     error "
  
- Downloading the structure file from RSCB has failed. This could happen for a variety of reasons, including:
+ Downloading the structure file from RCSB has failed. This could happen for a variety of reasons, including:
      - You do not have write access to the working directory
      - The file in the RCSB database is corrupted
      - The accession code ([string range $pdbdownload 0 3]) is not valid 
@@ -256,7 +256,7 @@ If these files are outdated, incomplete or were changed, delete or move them, an
  
  Will take structure files for a ribosome, and then try to 
  identify the LSU and/or SSU rRNA. Once identified, will try to
- calculate the rotation, tilt, tilt directon and translations,
+ calculate the rotation, tilt, tilt direction and translations,
  unless -LSUonly is given.
  
  "
