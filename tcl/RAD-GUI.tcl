@@ -637,23 +637,32 @@ IF YOU RUN \"RADtool -test\" IN THE TkConsole, AND ALL TESTS ARE PASSED, THEN MO
    set ::RADTOOL::radenv(GUION) 0 
    set err [::RADTOOL::RADtool $args]
    unset ::RADTOOL::radenv(GUION)  
-  } errorMessage] != 0} {
+  } errorMessage erropts] != 0} {
+   catch {unset ::RADTOOL::radenv(GUION)}
    puts stderr "\nRADtool exited with the following error:\n\n$errorMessage"
+   if {[dict get $erropts -errorcode] eq {RADTOOL CONNECTION}} {
+    # the RCSB server could not be reached: say so, rather than suggest a RADtool error
+    set tkmess 2
+   } else {
+    set tkmess 1
+   }
+  }
+  if {$err ne {} && $tkmess == 0} {
    set tkmess 1
   }
-  if {$err ne {}} {
-   set tkmess 1
+  if { $origDir ne {} } {
+   cd $origDir
   }
-  if {$tkmess == 1} {
+  if {$tkmess == 2} {
+   tk_messageBox -icon warning -type ok -title "Download failed" -parent $w \
+    -message "Could not connect to the RCSB Protein Data Bank" -detail $errorMessage
+   return
+  } elseif {$tkmess == 1} {
    tk_messageBox -icon error -type ok -title Message -parent $w \
     -message "RADtool exited with an error. Check TkConsole and/or output files for details."
     return 
   }
   puts "\nRAD-GUI COMPLETED\n"
-  if { $origDir ne {} } {
-   # we are just going to move to the save directory, so that all data will be dumped in the same place
-   cd $origDir 
-  }
 
  }
 

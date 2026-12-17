@@ -51,16 +51,47 @@ namespace eval RTBUNDLE {
  ################# END OF MAIN ######################
  
  
+ # Set by mcurl when RCSB could not be reached at all (as opposed to a
+ # missing or unreadable file): a short description of the problem, or "".
+ variable netError ""
+
  #Simpler and seems to work with https and all OS.
  proc mcurl { url file } {
-  if {[catch {exec curl --silent --show-error --fail -o $file $url} error]} {
+  variable netError
+  if {[catch {exec curl --silent --show-error --fail --connect-timeout 30 -o $file $url} error opts]} {
    puts "$file could not be retrieved from $url due to the following error:
  $error
  $file was not downloaded. 
  " 
+   # curl exit codes that mean the server could not be reached
+   set ec [dict get $opts -errorcode]
+   if {[lindex $ec 0] eq "CHILDSTATUS"} {
+    set host [lindex [split [regsub {^[a-z]+://} $url {}] /] 0]
+    switch -- [lindex $ec 2] {
+     5  { set netError "the proxy server could not be found" }
+     6  { set netError "the host name $host could not be resolved" }
+     7  { set netError "could not connect to $host" }
+     28 { set netError "the connection to $host timed out" }
+     35 - 60 { set netError "a secure (SSL) connection to $host could not be made" }
+    }
+   }
   } else {
    puts "$file downloaded."
   }
+ }
+
+ # Raise a connection error, if mcurl found one. The error code
+ # {RADTOOL CONNECTION} lets the GUI show the message in its popup.
+ proc check_connection {} {
+  variable netError
+  if {$netError eq ""} { return }
+  set why $netError
+  set netError ""
+  return -code error -errorcode {RADTOOL CONNECTION} "Unable to download the structure from the RCSB Protein Data Bank: $why.
+
+This is not a problem with RADtool. It usually means that this computer is not connected to the internet, that a firewall or proxy is blocking the connection, or that the RCSB server (files.rcsb.org) is temporarily unavailable.
+
+Please check your internet connection and try again later. Alternatively, download the structure file manually and analyze it with RADtool (GUI Option 2 or 3, or the -bundle, -l and -s flags)."
  }
  
  proc download_bundle { pdbdownload } {
@@ -141,6 +172,7 @@ namespace eval RTBUNDLE {
    error "$pdbdownload_cif is already present in the current directory ($curdir). This is probably the desired structure, since CIF names are quite specific. However, just to be safe, the script is going to exit. You can always analyze structures that you have already downloaded using$STR."
   } else {
    set choice "1"
+   variable netError ""
    while { ![info exists pdblist] || $pdblist eq "" && $choice < 6 } {
     if { $choice eq 1 || $choice eq 4 } {
      set pdblist [download_bundle $pdbdownload]
@@ -151,6 +183,8 @@ namespace eval RTBUNDLE {
     if { $choice eq 3 } {
      set pdblist [download_single_cif $pdbdownload_cif]
     }
+    # no need to try the other file formats if RCSB can not be reached
+    check_connection
     incr choice
    }
    if { [file exists $pdbdownload] > 0 && $pdblist eq "" } {
