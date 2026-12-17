@@ -25,6 +25,8 @@ namespace eval RTBUNDLE {
   
   splashmessageBUNDLE
   set exec "RADtool"
+  # forget the note from an earlier run (set again if existing files are used)
+  catch {unset ::RADTOOL::radenv(DOWNLOADNOTE)}
  
   lassign [parse_argsBUNDLE [join $args]] pdblist RADtoolflags outfiles asubunit
   if { $pdblist eq "\.help\." } {
@@ -158,18 +160,11 @@ Please check your internet connection and try again later. Alternatively, downlo
   set pdbdownload [string tolower $pdbdownload]
   set pdbdownload_orig [format "%s.pdb" $pdbdownload]
   set pdbdownload_cif [format "%s.cif" $pdbdownload]
+  set existing [use_existing $pdbdownload]
   set pdbdownload [format "%s-pdb-bundle.tar.gz" $pdbdownload]
-  if {[info exists radenv(GUION)]} {
-   set STR " using Option 2"
-  } else {
-   set STR " using the -bundle flag"
-  }
-  if { [file exists $pdbdownload] > 0 } {
-   error "$pdbdownload is already present in the current directory ($curdir). This is probably the desired structure, since PDB bundle names are quite specific. However, just to be safe, the script is going to exit. You can always analyze structures that you have already downloaded$STR."
-  } elseif { [file exists [string trim $pdbdownload ".gz"]] > 0 } {
-   error "[string trim $pdbdownload ".gz"] is already present in the current directory ($curdir). This is probably the desired structure, since PDB bundle names are quite specific. However, just to be safe, the script is going to exit. You can always analyze structures that you have already downloaded$STR."
-  } elseif { [file exists $pdbdownload_cif] > 0 } {
-   error "$pdbdownload_cif is already present in the current directory ($curdir). This is probably the desired structure, since CIF names are quite specific. However, just to be safe, the script is going to exit. You can always analyze structures that you have already downloaded using$STR."
+  if { $existing ne "" } {
+   # the structure is already in the current directory: use it
+   set pdblist $existing
   } else {
    set choice "1"
    variable netError ""
@@ -211,6 +206,48 @@ Please check your internet connection and try again later. Alternatively, downlo
   return $pdblist
  }
  
+ # If structure files for RCSB entry $id are already in the current directory
+ # (from an earlier download), return the list of files to analyze, and note
+ # that no new copy was downloaded. Otherwise, return "". Files are used in
+ # the order that the download tries them: PDB bundle, PDB, then CIF.
+ proc use_existing {id} {
+  set curdir [pwd]
+  set bundletar ""
+  foreach f [list $id-pdb-bundle.tar.gz $id-pdb-bundle.tar] {
+   if {[file exists $f]} { set bundletar $f; break }
+  }
+  if {![file exists $id-pdb-bundle1.pdb] && $bundletar ne ""} {
+   # the bundle was downloaded, but not unpacked
+   if {[catch {exec tar xf $bundletar} err]} {
+    error "$bundletar is in the current directory ($curdir), but it could not be unpacked:\n$err\nThe file may be incomplete or corrupted. Delete or move it, and run RADtool again to download a new copy."
+   }
+   if {![file exists $id-pdb-bundle1.pdb]} {
+    error "$bundletar is in the current directory ($curdir), but it doesn't appear to contain readable structural information. Delete or move it, and run RADtool again to download a new copy."
+   }
+  }
+  set pdblist {}
+  if {[file exists $id-pdb-bundle1.pdb]} {
+   set fn 1
+   while {[file exists $id-pdb-bundle$fn.pdb]} {
+    lappend pdblist $id-pdb-bundle$fn.pdb
+    incr fn
+   }
+  } elseif {[file exists $id.pdb]} {
+   set pdblist [list $id.pdb]
+  } elseif {[file exists $id.cif]} {
+   set pdblist [list $id.cif]
+  } else {
+   return ""
+  }
+  set note "NOTE: A new copy of [string toupper $id] was NOT downloaded from the RCSB.
+The following file(s) were already in the current directory ($curdir), so RADtool used them instead:
+    [join $pdblist "\n    "]
+If these files are outdated, incomplete or were changed, delete or move them, and run RADtool again to download a new copy."
+  puts "\n$note\n"
+  set ::RADTOOL::radenv(DOWNLOADNOTE) $note
+  return $pdblist
+ }
+
  proc splashmessageBUNDLE {} {
  
   puts "

@@ -633,6 +633,7 @@ IF YOU RUN \"RADtool -test\" IN THE TkConsole, AND ALL TESTS ARE PASSED, THEN MO
   set tkmess 0
   set err {}
   menu tkcon on
+  catch {unset ::RADTOOL::radenv(DOWNLOADNOTE)}
   if {[catch {
    set ::RADTOOL::radenv(GUION) 0 
    set err [::RADTOOL::RADtool $args]
@@ -663,6 +664,12 @@ IF YOU RUN \"RADtool -test\" IN THE TkConsole, AND ALL TESTS ARE PASSED, THEN MO
     return 
   }
   puts "\nRAD-GUI COMPLETED\n"
+  if {[info exists ::RADTOOL::radenv(DOWNLOADNOTE)]} {
+   # the structure was not downloaded: an earlier copy was used
+   tk_messageBox -icon info -type ok -title "Existing structure file used" -parent $w \
+    -message "A new copy of the structure was not downloaded" -detail $::RADTOOL::radenv(DOWNLOADNOTE)
+   unset ::RADTOOL::radenv(DOWNLOADNOTE)
+  }
 
  }
 

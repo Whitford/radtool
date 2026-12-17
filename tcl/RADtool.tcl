@@ -238,6 +238,11 @@ namespace eval RADTOOL {
     return $val
    }
    puts "\nCompleted analysis of all ribosomes identified in the bundle."
+   if {[info exists radenv(DOWNLOADNOTE)] && ![info exists radenv(GUION)]} {
+    # repeat the note, since the analysis output may have scrolled it away
+    puts "\n$radenv(DOWNLOADNOTE)\n"
+    unset radenv(DOWNLOADNOTE)
+   }
   } else {
    set val [RT-master options]
    return $val
